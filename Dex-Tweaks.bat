@@ -1,8 +1,10 @@
 @echo off
 title Dex Tweaks
+set "DEX_SELF=%~f0"
 if /I "%~1"=="--self-test" goto DexSelfTestEntry
 if /I "%~1"=="--smoke-test" goto DexSmokeTestEntry
 if /I "%~1"=="--auto-maintenance" goto DexAutoMaintenanceEntry
+if /I "%~1"=="--screen-test" goto DexScreenTestEntry
 
 rem Administrator check. "net session" alone is not reliable: it needs the
 rem Server (LanmanServer) service, which is stopped or disabled on plenty of
@@ -112,6 +114,7 @@ set "bdLOW=[30;48;5;78m LOW  [0m"
 set "bdMOD=[30;48;5;221m MOD  [0m"
 set "bdHIGH=[30;48;5;215m HIGH [0m"
 set "bdCRIT=[30;48;5;203m CRIT [0m"
+set "bdEXP=%violet%EXP%u%"
 set "bdNONE=[90m  -   [0m"
 set "DEX_RULE=-------------------------------------------------------------------------------"
 set "DEX_DOT=*"
@@ -120,6 +123,10 @@ set "DEX_ARROW=>"
 
 set "DEX_AGREEMENT_FILE=%DEX_STATE_DIR%\agreement.accepted"
 set "DEX_COLOR_FILE=%DEX_STATE_DIR%\color.value"
+if defined DEX_SCREEN_TEST (
+    set "c=!aqua!"
+    goto !DEX_SCREEN_TEST!
+)
 if exist "%DEX_AGREEMENT_FILE%" if exist "%DEX_COLOR_FILE%" (
     set /p c=<"%DEX_COLOR_FILE%"
     set "DEX_COLOR_VALID="
@@ -393,7 +400,8 @@ echo  %grey%Defender%u% !_dxdd!%DEX_DOT%%u% !DEX_DEFENDER!   %grey%Network%u% !_
 exit /b
 
 :DexRow
-rem Usage: call :DexRow key "Name" "Short description" RISK   (RISK = LOW, MOD, HIGH, CRIT or NONE)
+rem Usage: call :DexRow key "Name" "Short description" RISK [EXP]
+rem   RISK = LOW, MOD, HIGH, CRIT or NONE. EXP adds the EXPERIMENTAL mark.
 set "_dxk=[%~1]      "
 set "_dxk=!_dxk:~0,5!"
 set "_dxn=%~2                                "
@@ -401,6 +409,7 @@ set "_dxn=!_dxn:~0,30!"
 set "_dxd=%~3                                   "
 set "_dxd=!_dxd:~0,35!"
 set "_dxb=!bd%~4!"
+if /I "%~5"=="EXP" set "_dxb=!_dxb! !bdEXP!"
 echo  %c%!_dxk!%u%!_dxn!%grey%!_dxd!%u%!_dxb!
 exit /b
 
@@ -418,6 +427,7 @@ echo %grey%%DEX_RULE%%u%
 echo  %bdLOW% %grey%reversible          %u%%bdMOD% %grey%changes behavior or compatibility%u%
 echo  %bdHIGH% %grey%removes features    %u%%bdCRIT% %grey%can affect boot or security%u%
 echo  %grey%The badge shows the worst case of each tweak.%u%
+if /I "%~1"=="EXP" echo  %bdEXP%    %grey%experimental: depends on hardware, driver or Windows build%u%
 exit /b
 
 :DexFooter
@@ -456,12 +466,129 @@ set "DEX_NOTE="
 echo.
 exit /b
 
+:DexEngine
+rem ---------------------------------------------------------------------------
+rem Runs one verb of the PowerShell engine stored at the end of this file.
+rem   %~1 = verb. Arguments go in DEX_A1..DEX_A4 (environment, not the command
+rem   line, so typed text can never become part of a command).
+rem Returns the result code in DEX_ERC; see $RcText in the engine.
+rem ---------------------------------------------------------------------------
+set "DEX_VERB=%~1"
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:DEX_SELF);$a=$t.IndexOf('#DEX-ENGINE-'+'BEGIN',[StringComparison]::Ordinal);$b=$t.IndexOf('#DEX-ENGINE-'+'TESTS',[StringComparison]::Ordinal);if($a -lt 0 -or $b -lt $a){Write-Host ' The engine part of this file is missing.';exit 99};try{. ([scriptblock]::Create($t.Substring($a,$b-$a)))}catch{Write-Host (' Engine error: '+$_.Exception.Message);exit 99};exit $script:RC" <nul
+set "DEX_ERC=!errorlevel!"
+set "DEX_VERB="
+set "DEX_A1="
+set "DEX_A2="
+set "DEX_A3="
+set "DEX_A4="
+exit /b !DEX_ERC!
+
+:DexAsk
+rem Usage: call :DexAsk "Prompt"   returns the typed text in DEX_PICK
+set "DEX_PICK="
+set /p "DEX_PICK= %grey%%~1%u% %c%%DEX_ARROW%%u% "
+exit /b
+
+:DexAfterChange
+rem Reads DEX_ERC: flags a pending restart and offers to undo a partial change.
+if "!DEX_ERC!"=="10" call :MarkRebootRequired "Managed change applied"
+if "!DEX_ERC!"=="31" call :MarkRebootRequired "Managed change restored"
+if not "!DEX_ERC!"=="21" exit /b
+echo.
+call :DexChoice "YN" " Only part of it was applied. Undo that part now? [Y/N]: " "/N"
+if errorlevel 2 exit /b
+call :DexEngine rollback
+if "!DEX_ERC!"=="31" call :MarkRebootRequired "Managed change restored"
+exit /b
+
+:DexRunPlan
+rem ---------------------------------------------------------------------------
+rem Call right after a "*-plan" engine verb. The engine has already shown the
+rem current state, the change, the benefit, the side effects, the restart need
+rem and the undo limits. 40 = one confirmation, 41 = HIGH, CRIT or EXPERIMENTAL.
+rem ---------------------------------------------------------------------------
+echo.
+if "!DEX_ERC!"=="40" goto DexRunPlanConfirm
+if "!DEX_ERC!"=="41" goto DexRunPlanExpert
+pause
+exit /b
+:DexRunPlanExpert
+call :DexChoice "YN" " I read the side effects and accept them. [Y/N]: " "/N"
+if errorlevel 2 goto DexRunPlanCancel
+:DexRunPlanConfirm
+call :DexChoice "YN" " Save the current state and apply this change? [Y/N]: " "/N"
+if errorlevel 2 goto DexRunPlanCancel
+echo.
+call :DexEngine plan-apply
+call :DexAfterChange
+echo.
+pause
+exit /b
+:DexRunPlanCancel
+echo  Cancelled. Nothing was changed.
+call :LogEvent "CANCEL" "Managed change cancelled"
+set "DEX_ERC=13"
+pause
+exit /b
+
+:DexGuard
+rem ---------------------------------------------------------------------------
+rem Usage: call :DexGuard MODULE "Title" "SCOPE"
+rem Captures what an older routine is about to change. Errorlevel 1 = the
+rem capture failed and the routine must not continue. Pair with :DexSeal.
+rem ---------------------------------------------------------------------------
+echo.
+set "DEX_A1=%~2"
+set "DEX_A2=%~3"
+set "DEX_A3=%~1"
+call :DexEngine snapshot
+if "!DEX_ERC!"=="0" exit /b 0
+echo  %red%Nothing was changed: the required backup could not be created.%u%
+call :LogEvent "BLOCKED" "%~2: required backup failed"
+pause
+exit /b 1
+
+:DexSeal
+rem Records what the routine changed since :DexGuard, for an exact undo.
+echo.
+call :DexEngine seal
+exit /b
+
 :DexChangeLine
 rem Usage: call :DexChangeLine RISK "Description" [restart]
 set "_dxb=!bd%~1!"
 set "_dxr="
 if /I "%~3"=="restart" set "_dxr=  %swn%restart%u%"
 echo  !_dxb! %~2!_dxr!
+exit /b
+
+:DexPlanOf
+rem Usage: call :DexPlanOf verb [arg1] [arg2] [arg3]   fixed arguments only.
+rem Typed text goes straight to DEX_A1..DEX_A3 and never through a call line.
+echo.
+set "DEX_A1=%~2"
+set "DEX_A2=%~3"
+set "DEX_A3=%~4"
+call :DexEngine %~1
+call :DexRunPlan
+exit /b
+
+:DexShow
+rem Usage: call :DexShow verb [arg1] [arg2] [arg3]   read-only, waits for a key.
+echo.
+set "DEX_A1=%~2"
+set "DEX_A2=%~3"
+set "DEX_A3=%~4"
+call :DexEngine %~1
+echo.
+pause
+exit /b
+
+:DexPickExe
+rem Opens the Windows file window. Returns the chosen program in DEX_PICK.
+set "DEX_PICK="
+echo  %grey%Choose the program in the window that opens.%u%
+for /f "delims=" %%p in ('powershell -NoProfile -NonInteractive -Command "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Programs (*.exe)|*.exe'; if($d.ShowDialog() -eq 'OK'){ [Console]::OutputEncoding=[Text.Encoding]::UTF8; $d.FileName }" ^<nul') do set "DEX_PICK=%%p"
 exit /b
 
 :SetupConsole
@@ -773,6 +900,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive browser privacy optimization? (Y/N)%u%"
 if errorlevel 2 goto TweaksMenu
+call :DexGuard BROWSER "Browser privacy" "LABEL:L"
+if errorlevel 1 goto TweaksMenu
 
 echo.
 echo %c%Extensions ^(uBlock Origin, Privacy Badger, Decentraleyes^) can be installed%u%
@@ -1102,6 +1231,7 @@ echo.
 echo %c%Browser privacy and performance settings have been applied.%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto TweaksMenu
 
@@ -1507,6 +1637,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Create Desktop Ultimate Performance plan? (Y/N)%u%"
 if errorlevel 2 goto K
+call :DexGuard POWER "Desktop power plan" "POWER+LABEL:POWER_Step9_ApplyTweaks,PowerPlanComplete"
+if errorlevel 1 goto K
 
 echo.
 echo %c%+==============================================================================+
@@ -1810,6 +1942,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Create Laptop Balanced Performance plan? (Y/N)%u%"
 if errorlevel 2 goto K
+call :DexGuard POWER "Laptop power plan" "POWER+LABEL:POWER_Step9_ApplyTweaks,PowerPlanComplete"
+if errorlevel 1 goto K
 
 echo.
 echo %c%+==============================================================================+
@@ -1933,6 +2067,7 @@ echo %c%- Optimized for competitive gaming and streaming%u%
 if not exist "%temp%\desktop_plan_created" echo %c%- Extended battery life when unplugged%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto TweaksMenu
 
@@ -2154,7 +2289,7 @@ goto TweaksMenu
 
 :B
 rem Delayed expansion is already enabled globally.
-call :RequireExpertMode "Boot configuration repair changes BCD values and requires a restart."
+call :RequireExpertMode "Boot configuration repair changes BCD values and requires a restart." "BCD" BOOT
 if errorlevel 1 goto TweaksMenu
 call :SetupConsole
 echo.
@@ -2175,6 +2310,7 @@ bcdedit /set testsigning No >nul 2>&1
 if errorlevel 1 set /a DEX_BCD_FAILURES+=1
 bcdedit /set debug No >nul 2>&1
 if errorlevel 1 set /a DEX_BCD_FAILURES+=1
+call :DexSeal
 if !DEX_BCD_FAILURES! GTR 0 (
     echo %red%One or more required BCD security settings could not be applied.%u%
     call :LogEvent "FAIL" "BCD safety repair returned !DEX_BCD_FAILURES! error(s)"
@@ -2241,6 +2377,9 @@ echo %orange%  [4] Custom value%u%
 echo %red%  [5] Skip%u%
 echo.
 set /p TR_OPT="%c%Enter option (1-5): %u%"
+if not "!TR_OPT!"=="1" if not "!TR_OPT!"=="2" if not "!TR_OPT!"=="3" if not "!TR_OPT!"=="4" goto TweaksMenu
+call :DexGuard TIMER "Timer Resolution auto-start" "REG:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|TimerResolution"
+if errorlevel 1 goto TweaksMenu
 if "!TR_OPT!"=="1" (
     reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v "TimerResolution" /t REG_SZ /d "\"%SystemDrive%\DexTools\TimerResolution\SetTimerResolution.exe\" --resolution 5000 --no-console" /f >nul 2>&1
     echo %green%  [+] Timer Resolution 0.500ms set to auto-start%u%
@@ -2269,7 +2408,110 @@ if "!TR_OPT!"=="1" (
 ) else (
     echo %c%  Skipped Timer Resolution setup%u%
 )
+call :DexSeal
+pause
 goto TweaksMenu
+
+:AdapterTuning
+call :SetupConsole
+call :DexHeader "Adapter Tuning"
+echo.
+call :DexEngine net-list
+echo.
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Adapter number"
+if not defined DEX_PICK goto D
+if "!DEX_PICK!"=="0" goto D
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=NETWORK"
+    set "DEX_UNDO_BACK=AdapterTuning"
+    goto UndoCenter
+)
+set "DEX_A1=!DEX_PICK!"
+call :DexEngine net-use
+if "!DEX_ERC!"=="0" goto AdapterTuningProps
+pause
+goto AdapterTuning
+
+:AdapterTuningProps
+call :SetupConsole
+call :DexHeader "Adapter Tuning"
+echo.
+call :DexEngine net-props
+echo.
+call :DexTableHead "SET SEVERAL AT ONCE"
+call :DexRow L "Lower latency" "Less waiting, more CPU use" MOD EXP
+call :DexRow P "Higher throughput" "Offloads on, less CPU use" MOD EXP
+call :DexRow F "Driver defaults" "What the driver ships with" LOW
+call :DexRow S "Never power off" "No power saving by Windows" LOW
+call :DexRow W "Windows power saving" "Back to the Windows default" LOW
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Property number, or a letter"
+if not defined DEX_PICK goto AdapterTuning
+if "!DEX_PICK!"=="0" goto AdapterTuning
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=NETWORK"
+    set "DEX_UNDO_BACK=AdapterTuningProps"
+    goto UndoCenter
+)
+if /I "!DEX_PICK!"=="L" (
+    call :DexPlanOf net-preset latency
+    goto AdapterTuningProps
+)
+if /I "!DEX_PICK!"=="P" (
+    call :DexPlanOf net-preset throughput
+    goto AdapterTuningProps
+)
+if /I "!DEX_PICK!"=="F" (
+    call :DexPlanOf net-preset defaults
+    goto AdapterTuningProps
+)
+if /I "!DEX_PICK!"=="S" (
+    call :DexPlanOf net-power off
+    goto AdapterTuningProps
+)
+if /I "!DEX_PICK!"=="W" (
+    call :DexPlanOf net-power default
+    goto AdapterTuningProps
+)
+set "DEX_NET_PROP=!DEX_PICK!"
+goto AdapterTuningValue
+
+:AdapterTuningValue
+call :SetupConsole
+call :DexHeader "Adapter Tuning"
+echo.
+set "DEX_A1=!DEX_NET_PROP!"
+call :DexEngine net-values
+echo.
+if not "!DEX_ERC!"=="0" (
+    pause
+    goto AdapterTuningProps
+)
+echo  %grey%The connection drops for a few seconds when a value changes.%u%
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "New value"
+if not defined DEX_PICK goto AdapterTuningProps
+if "!DEX_PICK!"=="0" goto AdapterTuningProps
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=NETWORK"
+    set "DEX_UNDO_BACK=AdapterTuningValue"
+    goto UndoCenter
+)
+echo.
+set "DEX_A1=!DEX_PICK!"
+call :DexEngine net-plan
+call :DexRunPlan
+goto AdapterTuningProps
 
 :C
 call :SetupConsole
@@ -2281,8 +2523,10 @@ call :DexTableHead "VENDOR"
 call :DexRow 1 "AMD Graphics Card" "Radeon-specific tweaks" MOD
 call :DexRow 2 "NVIDIA Graphics Card" "Standard or experimental tweaks" HIGH
 call :DexRow 3 "Intel Graphics Card" "Intel-specific tweaks" MOD
+call :DexRow 4 "Display and MPO Lab" "HAGS, Game Mode, MPO, fullscreen" MOD EXP
+call :DexRow 5 "Shader Cache Manager" "Sizes, and cleaning one by one" LOW
 echo.
-call :DexRiskLegend
+call :DexRiskLegend EXP
 call :DexFooter
 set "choice="
 set /p choice=" %grey%Choose an option%u% %c%%DEX_ARROW%%u% "
@@ -2290,6 +2534,8 @@ if "!choice!"=="0" goto TweaksMenu
 if "!choice!"=="1" goto AMDGPU
 if "!choice!"=="2" goto NVIDIAGPU
 if "!choice!"=="3" goto INTELGPU
+if "!choice!"=="4" goto DisplayLab
+if "!choice!"=="5" goto ShaderCache
 if /I "!choice!"=="H" goto menu
 if /I "!choice!"=="C" goto GlobalSearch
 if /I "!choice!"=="X" goto Destruct
@@ -2313,10 +2559,10 @@ echo  %grey%or replacing a GPU driver, on top of the automatic Expert Mode snaps
 echo.
 call :DexTableHead "MODE"
 call :DexRow 1 "Standard Optimizations" "Profile Inspector, driver, latency" MOD
-call :DexRow 2 "Maximum Performance DWORDs" "No power management, more heat" HIGH
-call :DexRow 3 "Revert Experimental DWORDs" "Undoes option 2" LOW
+call :DexRow 2 "Maximum Performance DWORDs" "No power management, more heat" CRIT EXP
+call :DexRow 3 "Revert Experimental DWORDs" "Removes every value of option 2" LOW
 echo.
-call :DexRiskLegend
+call :DexRiskLegend EXP
 call :DexFooter
 set "NvChoice="
 set /p NvChoice=" %grey%Choose an option%u% %c%%DEX_ARROW%%u% "
@@ -2338,195 +2584,118 @@ rem "standard" performance tuning. Removed entirely rather than patched.
 set "GPU_RETURN=NVIDIAGPU"
 goto GPUOptimizer
 :NVIDIAGPUExperimental
-call :RequireExpertMode "Maximum Performance DWORD mode disables all NVIDIA power management and can raise temperatures, increase power draw, or cause instability."
-if errorlevel 1 goto NVIDIAGPU
 call :SetupConsole
-echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|              %green%NVIDIA%u%%c% MAXIMUM PERFORMANCE - DWORD MODE %red%^(EXPERIMENTAL^)%u%%c%        ^|
-echo +==============================================================================+%u%
-echo.
-echo %red%%underline%[!] EXPERIMENTAL CONFIGURATION - READ CAREFULLY%u%
-echo.
-echo %c%This disables ALL NVIDIA power management features to maximize%u%
-echo %c%performance and minimize GPU latency. Known effects:%u%
-echo.
-echo %red%  - Significantly increased power consumption%u%
-echo %red%  - Elevated idle temperatures%u%
-echo %red%  - Potential system instability%u%
-echo %red%  - NOT recommended for laptops%u%
-echo.
-echo %c%Use [3] Revert from the NVIDIA menu to undo these changes at any time.%u%
-echo.
-call :DexChoice "YN" "%c%Apply Maximum Performance DWORD configuration? (Y/N)%u%"
-if errorlevel 2 goto NVIDIAGPU
-
-echo.
-echo %c%[DETECT] Locating NVIDIA GPU in device registry...%u%
-set "_k=HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
-set "_t="
-for /L %%i in (0,1,9) do (
-    for /F "tokens=2* skip=2" %%a in ('reg query "%_k%\000%%i" /v ProviderName 2^>nul') do (
-        echo %%b|findstr /i "NVIDIA" >nul && (set "_t=000%%i")
-    )
-)
-if not defined _t (
-    echo.
-    echo %red%[!] NVIDIA GPU not detected in registry. Aborting.%u%
-    echo.
-    pause
-    goto NVIDIAGPU
-)
-set "_r=%_k%\%_t%"
-echo %c%  + Found NVIDIA GPU at: ...\%_t%%u%
-echo.
-
-echo %c%[CHECK] Detecting device type...%u%
-set "_ct="
-for /F "tokens=*" %%c in ('powershell -NoProfile -NonInteractive -Command "(Get-CimInstance -ClassName Win32_SystemEnclosure).ChassisTypes[0]" 2^>nul ^<nul') do set /A "_ct=%%c" 2>nul
-set "_isPortable="
-for %%t in (8 9 10 11 14 30 31 32) do if "!_ct!"=="%%t" set "_isPortable=1"
-if defined _isPortable (
-    echo.
-    echo %red%+==============================================================================+
-    echo ^|                       PORTABLE DEVICE DETECTED                               ^|
-    echo +==============================================================================+%u%
-    echo.
-    echo %red%WARNING: This configuration is NOT recommended for laptops.%u%
-    echo %red%  - Thermal management will be fully disabled%u%
-    echo %red%  - Reduced battery life%u%
-    echo %red%  - Risk of hardware damage%u%
-    echo.
-    call :DexChoice "YN" "%red%Proceed on laptop anyway? (Y/N)%u%"
-    if errorlevel 2 goto NVIDIAGPU
-)
-
-echo.
-echo %c%+==============================================================================+
-echo ^|                    MAXIMUM PERFORMANCE DWORDs - APPLYING                     ^|
-echo +==============================================================================+%u%
-echo.
-
-echo %c%[1/5] Disabling power features ^(RMPowerFeature, ELCG, ELPG, BLCG, FSPG^)...%u%
-reg add "%_r%" /v "RMPowerFeature" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMElcg" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMElpg" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMBlcg" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMFspg" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMSlcg" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RmFlcg" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMClkSlowDown" /t REG_DWORD /d "0" /f >nul 2>&1
-
-echo %c%[2/5] Disabling ASPM and low-power architecture features...%u%
-reg add "%_r%" /v "RMDisableGpuASPMFlags" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "%_r%" /v "RMEnableASPMAtLoad" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMLpwrArch" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMLpwrBlcg" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMLpwrBlcg1" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMLpwrSlcg" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMLpwrSlcg1" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMLpwrSlcg2" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMEnableASPMDT" /t REG_DWORD /d "0" /f >nul 2>&1
-
-echo %c%[3/5] Disabling idle thresholds and watchdog...%u%
-reg add "%_r%" /v "RMLpwrGrIdleThresholdUs" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMLpwrGrRgIdleThresholdUs" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMLpwrMsIdleThresholdUs" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMLpwrEiIdleThresholdUs" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMWatchDogTimeOut" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMEnableHybridP" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMDidleFeatureGC5" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMGCOffFeature" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RmDispLowPowerFeatures" /t REG_DWORD /d "0" /f >nul 2>&1
-
-echo %c%[4/5] Enabling performance mode and locking P-states...%u%
-reg add "%_r%" /v "DisableDynamicPstate" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "%_r%" /v "EnableMClkSlowdown" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RmClkPowerOffDramPllWhenUnused" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "RMEnableOverclockingAllPstates" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "%_r%" /v "EnablePerformanceMode" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "%_r%" /v "PowerSavingTweaks" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "EnableDriverControlledPMM" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "EnablePowerStateHandShake" /t REG_DWORD /d "0" /f >nul 2>&1
-
-echo %c%[5/5] Disabling display power gating, video power, latency features...%u%
-reg add "%_r%" /v "HWSuspendContextCompleteTimeout" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "F1TransitionLatency" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "F1ResidencyRequirement" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "MuxSwitchPowerPolicy" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "%_r%" /v "RMFailOnC2CAbsence" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "EnableDisplayPowerGating" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "NvDispLpwrPolicy" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "ForceMuxOnDgpu" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "%_r%" /v "VideoPowerControl" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "VideoPpeControl" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "VideoPpeModel" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "NvEncLLEnable" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "%_r%" /v "DDIBacklightControl" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "%_r%" /v "UseGpuTimer" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "%_r%" /v "DxgkGpuVaIommuRequired" /t REG_DWORD /d "0" /f >nul 2>&1
-
-echo.
-echo %c%+==============================================================================+
-echo ^|               MAXIMUM PERFORMANCE CONFIGURATION APPLIED                      ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%All experimental power management DWORDs applied to: ...\%_t%%u%
-echo.
-echo %red%System restart required for full effect.%u%
-echo %c%To revert these changes, select [3] from the NVIDIA GPU menu.%u%
-echo.
-echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
-call :DexWaitKey
+call :DexHeader "NVIDIA GPU"
+call :DexPlanOf gpu-plan nv-max
 goto NVIDIAGPU
 
 :NVIDIAGPURevert
 call :SetupConsole
-echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|               REVERT NVIDIA EXPERIMENTAL DWORDs TO DEFAULT                   ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%This will remove the experimental Maximum Performance DWORDs%u%
-echo %c%and restore NVIDIA driver defaults for the detected GPU.%u%
-echo.
-call :DexChoice "YN" "%c%Confirm revert? (Y/N)%u%"
-if errorlevel 2 goto NVIDIAGPU
-
-echo.
-echo %c%[DETECT] Locating NVIDIA GPU in device registry...%u%
-set "_k=HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
-set "_t="
-for /L %%i in (0,1,9) do (
-    for /F "tokens=2* skip=2" %%a in ('reg query "%_k%\000%%i" /v ProviderName 2^>nul') do (
-        echo %%b|findstr /i "NVIDIA" >nul && (set "_t=000%%i")
-    )
-)
-if not defined _t (
-    echo %red%[!] NVIDIA GPU not detected. Cannot revert.%u%
-    pause
-    goto NVIDIAGPU
-)
-set "_r=%_k%\%_t%"
-echo %c%  + Found NVIDIA GPU at: ...\%_t%%u%
-echo.
-
-echo %c%[REVERT] Removing experimental registry values...%u%
-for %%k in (RMPowerFeature RMElcg RMElpg RMBlcg RMFspg RMSlcg RmFlcg RMClkSlowDown RMDisableGpuASPMFlags RMEnableASPMAtLoad RMLpwrArch RMLpwrBlcg RMLpwrBlcg1 RMLpwrSlcg RMLpwrSlcg1 RMLpwrSlcg2 RMLpwrGrIdleThresholdUs RMLpwrGrRgIdleThresholdUs RMLpwrMsIdleThresholdUs RMLpwrEiIdleThresholdUs RMWatchDogTimeOut RMEnableHybridP DisableDynamicPstate EnableMClkSlowdown RmClkPowerOffDramPllWhenUnused RMEnableASPMDT RMDidleFeatureGC5 RMGCOffFeature RmDispLowPowerFeatures RMEnableOverclockingAllPstates EnablePerformanceMode PowerSavingTweaks EnableDriverControlledPMM EnablePowerStateHandShake HWSuspendContextCompleteTimeout F1TransitionLatency F1ResidencyRequirement MuxSwitchPowerPolicy RMFailOnC2CAbsence EnableDisplayPowerGating NvDispLpwrPolicy ForceMuxOnDgpu VideoPowerControl VideoPpeControl VideoPpeModel NvEncLLEnable NvEncDisableTDR DDIBacklightControl UseGpuTimer DxgkGpuVaIommuRequired) do reg delete "%_r%" /v "%%k" /f >nul 2>&1
-
-echo.
-echo %c%+==============================================================================+
-echo ^|                          REVERT COMPLETED                                    ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Experimental DWORDs removed. NVIDIA driver defaults restored.%u%
-echo %red%System restart recommended.%u%
-echo.
-echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
-call :DexWaitKey
+call :DexHeader "NVIDIA GPU"
+call :DexPlanOf gpu-plan nv-clean
 goto NVIDIAGPU
+
+:DisplayLab
+call :SetupConsole
+call :DexHeader "Display and MPO Lab"
+echo.
+call :DexEngine gpu-status
+echo.
+call :DexTableHead "CHANGE"
+call :DexRow 1 "GPU scheduling on" "HAGS, needed by frame generation" MOD EXP
+call :DexRow 2 "GPU scheduling off" "Can fix stutter or capture" MOD EXP
+call :DexRow 3 "Game Mode on" "Windows default" LOW
+call :DexRow 4 "Game Mode off" "For streaming next to the game" LOW
+call :DexRow 5 "Windowed optimization on" "Windows 11, DirectX 10 and 11" LOW EXP
+call :DexRow 6 "Windowed optimization off" "For older games in a window" LOW
+call :DexRow 7 "MPO off" "Only for flicker or black flashes" MOD EXP
+call :DexRow 8 "MPO Windows default" "Removes the switch above" LOW
+call :DexRow 9 "Real exclusive fullscreen" "Older DirectX 9 to 11 games" MOD EXP
+call :DexRow 10 "Fullscreen Windows default" "Fast Alt+Tab and overlays" LOW
+call :DexRow 11 "AMD power state (ULPS) off" "Only AMD, only for wake problems" MOD EXP
+call :DexRiskLegend EXP
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto C
+if "!DEX_PICK!"=="0" goto C
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=GPU"
+    set "DEX_UNDO_BACK=DisplayLab"
+    goto UndoCenter
+)
+if "!DEX_PICK!"=="1" (
+    call :DexPlanOf gpu-plan hags-on
+    goto DisplayLab
+)
+if "!DEX_PICK!"=="2" (
+    call :DexPlanOf gpu-plan hags-off
+    goto DisplayLab
+)
+if "!DEX_PICK!"=="3" (
+    call :DexPlanOf gpu-plan gamemode-on
+    goto DisplayLab
+)
+if "!DEX_PICK!"=="4" (
+    call :DexPlanOf gpu-plan gamemode-off
+    goto DisplayLab
+)
+if "!DEX_PICK!"=="5" (
+    call :DexPlanOf gpu-plan windowed-on
+    goto DisplayLab
+)
+if "!DEX_PICK!"=="6" (
+    call :DexPlanOf gpu-plan windowed-off
+    goto DisplayLab
+)
+if "!DEX_PICK!"=="7" (
+    call :DexPlanOf gpu-plan mpo-off
+    goto DisplayLab
+)
+if "!DEX_PICK!"=="8" (
+    call :DexPlanOf gpu-plan mpo-default
+    goto DisplayLab
+)
+if "!DEX_PICK!"=="9" (
+    call :DexPlanOf gpu-plan fso-off
+    goto DisplayLab
+)
+if "!DEX_PICK!"=="10" (
+    call :DexPlanOf gpu-plan fso-default
+    goto DisplayLab
+)
+if "!DEX_PICK!"=="11" (
+    call :DexPlanOf gpu-plan amd-ulps
+    goto DisplayLab
+)
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto DisplayLab
+
+:ShaderCache
+call :SetupConsole
+call :DexHeader "Shader Cache Manager"
+echo.
+call :DexEngine shader-list
+echo.
+call :DexFooter 0HCX
+call :DexAsk "Cache number to clean"
+if not defined DEX_PICK goto C
+if "!DEX_PICK!"=="0" goto C
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+echo.
+echo  %swn%Games compile their shaders again after this: expect stutter and longer%u%
+echo  %swn%loading for a while. It cannot be undone, and it does not raise FPS.%u%
+call :DexChoice "YN" " Clean this cache now? [Y/N]: " "/N"
+if errorlevel 2 goto ShaderCache
+set "DEX_A1=!DEX_PICK!"
+call :DexEngine shader-clean
+echo.
+pause
+goto ShaderCache
 
 :AMDGPU
 call :SetupConsole
@@ -2667,8 +2836,9 @@ call :DexTableHead "CONNECTION"
 call :DexRow 1 "Wi-Fi Optimization" "Wireless-specific tweaks" MOD
 call :DexRow 2 "Ethernet Optimization" "Wired-specific tweaks" MOD
 call :DexRow 3 "Universal Tweaks" "Any connection type" MOD
+call :DexRow 4 "Adapter Tuning" "Driver options, one by one, undo" MOD EXP
 echo.
-call :DexRiskLegend
+call :DexRiskLegend EXP
 call :DexFooter
 set "choice="
 set /p choice=" %grey%Choose an option%u% %c%%DEX_ARROW%%u% "
@@ -2676,6 +2846,7 @@ if "!choice!"=="0" goto TweaksMenu
 if "!choice!"=="1" goto WiFiOptimization
 if "!choice!"=="2" goto EthernetOptimization
 if "!choice!"=="3" goto UniversalTweaks
+if "!choice!"=="4" goto AdapterTuning
 if /I "!choice!"=="H" goto menu
 if /I "!choice!"=="C" goto GlobalSearch
 if /I "!choice!"=="X" goto Destruct
@@ -2713,6 +2884,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive Wi-Fi optimizations? (Y/N)%u%"
 if errorlevel 2 goto D
+call :DexGuard NETWORK "Wi-Fi optimization" "LABEL:WiFiOptimization"
+if errorlevel 1 goto D
 
 echo.
 echo %c%+==============================================================================+
@@ -2722,14 +2895,10 @@ echo +==========================================================================
 echo.
 echo %c%[1/20] Configuring Core TCP/IP Settings...%u%
 netsh int tcp set global rss=enabled >nul 2>&1
-netsh int tcp set global chimney=disabled >nul 2>&1
 netsh int tcp set global autotuninglevel=normal >nul 2>&1
 netsh int tcp set global ecncapability=enabled >nul 2>&1
 netsh int tcp set global timestamps=disabled >nul 2>&1
-netsh int tcp set global initialRto=3000 >nul 2>&1
 netsh int tcp set global rsc=disabled >nul 2>&1
-netsh int tcp set global nonsackttresiliency=disabled >nul 2>&1
-netsh int tcp set global pacingprofile=off >nul 2>&1
 netsh int tcp set global MaxSynRetransmissions=2 >nul 2>&1
 netsh int tcp set heuristics disabled >nul 2>&1
 
@@ -2749,28 +2918,8 @@ netsh wlan set profileparameter name=* connectiontype=ESS >nul 2>&1
 netsh wlan set profileparameter name=* connectionmode=auto >nul 2>&1
 
 echo %c%[3/20] Configuring Wireless Adapter Power Management...%u%
-for /f "tokens=*" %%A in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}" /s /f "RadioEnable" 2^>nul ^| findstr /i "HKEY"') do (
-    reg add "%%A" /v "RadioEnable" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "%%A" /v "PowerSaveMode" /t REG_DWORD /d "0" /f >nul 2>&1
-    reg add "%%A" /v "EnablePowerManagement" /t REG_DWORD /d "0" /f >nul 2>&1
-    reg add "%%A" /v "RoamAggressiveness" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "%%A" /v "ScanWhenAssociated" /t REG_DWORD /d "0" /f >nul 2>&1
-    reg add "%%A" /v "BackgroundScanPeriod" /t REG_DWORD /d "300" /f >nul 2>&1
-    reg add "%%A" /v "*WakeOnMagicPacket" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*WakeOnPattern" /t REG_SZ /d "0" /f >nul 2>&1
-)
 
 echo %c%[4/20] Optimizing 802.11 Wireless Protocol Settings...%u%
-for /f "tokens=*" %%A in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}" /s /f "MIMOPowerSaveMode" 2^>nul ^| findstr /i "HKEY"') do (
-    reg add "%%A" /v "MIMOPowerSaveMode" /t REG_DWORD /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*WirelessMode" /t REG_DWORD /d "8" /f >nul 2>&1
-    reg add "%%A" /v "*ChannelWidth" /t REG_DWORD /d "20" /f >nul 2>&1
-    reg add "%%A" /v "*80211hMode" /t REG_DWORD /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*FrameBursting" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "%%A" /v "*TransmitPower" /t REG_DWORD /d "100" /f >nul 2>&1
-    reg add "%%A" /v "*AdHoc11n" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "%%A" /v "*BeamForming" /t REG_DWORD /d "1" /f >nul 2>&1
-)
 
 echo %c%[5/20] Disabling Wi-Fi Sense and Hotspot Features...%u%
 reg add "HKLM\SOFTWARE\Microsoft\PolicyManager\default\WiFi\AllowWiFiHotSpotReporting" /v "value" /t REG_DWORD /d "0" /f >nul 2>&1
@@ -2856,27 +3005,12 @@ powercfg -setdcvalueindex scheme_current sub_processor PERFBOOSTMODE 1 >nul 2>&1
 powercfg -setdcvalueindex scheme_current sub_processor PERFBOOSTPOL 60 >nul 2>&1
 powercfg -setactive scheme_current >nul 2>&1
 set "_wifi_pnp_found="
-for /f "delims=" %%j in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_NetworkAdapter -ErrorAction SilentlyContinue | Where-Object { $_.NetEnabled -eq $true -and $_.AdapterTypeId -eq 9 } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-    set "_wifi_pnp_found=1"
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendEnabled" /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendOn" /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "BSSType" /t REG_DWORD /d 1 /f >nul 2>&1
-)
-if not defined _wifi_pnp_found for /f "tokens=1* delims=" %%i in ('wmic path Win32_NetworkAdapter where "NetEnabled=true and AdapterTypeId=9" get PNPDeviceID /format:value ^| findstr "PNPDeviceID"') do (
-    for /f "tokens=2 delims==" %%j in ("%%i") do (
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendEnabled" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendOn" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "BSSType" /t REG_DWORD /d 1 /f >nul 2>&1
-    )
-)
 
 echo %c%[15/20] Configuring advanced wireless settings...%u%
 if defined WIFI_IFACE (
     netsh wlan set autoconfig enabled=yes interface="!WIFI_IFACE!" >nul 2>&1
     netsh wlan set blockperiod interface="!WIFI_IFACE!" timeout=1 >nul 2>&1
 )
-netsh interface tcp set global netdma=enabled >nul 2>&1
-netsh interface tcp set global dca=enabled >nul 2>&1
 
 echo %c%[16/20] Applying gaming mode optimizations for Wi-Fi...%u%
 reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games" /v "GPU Priority" /t REG_DWORD /d 8 /f >nul 2>&1
@@ -2895,17 +3029,6 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProf
 reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Audio" /v "Scheduling Category" /t REG_SZ /d "High" /f >nul 2>&1
 
 echo %c%[18/20] Optimizing wireless hardware features...%u%
-for /f "tokens=3*" %%i in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}" /s /v ComponentId 2^>nul ^| findstr /C:"ms_tcpip"') do (
-    for /f "delims=\" tokens=6" %%k in ("%%i") do (
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*TCPUDPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*TCPUDPChecksumOffloadIPv6" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*RSS" /t REG_SZ /d "1" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*NumRssQueues" /t REG_SZ /d "2" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*InterruptModeration" /t REG_SZ /d "1" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*ReceiveBuffers" /t REG_SZ /d "512" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*TransmitBuffers" /t REG_SZ /d "512" /f >nul 2>&1
-    )
-)
 
 echo %c%[19/20] Applying wireless security optimizations...%u%
 netsh advfirewall set allprofiles state on >nul 2>&1
@@ -2970,6 +3093,7 @@ echo %c%- Comprehensive wireless security hardening while maintaining performanc
 echo %c%- Professional-grade wireless optimization combining multiple methodologies%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto D
 
@@ -3002,6 +3126,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive Ethernet optimizations? (Y/N)%u%"
 if errorlevel 2 goto D
+call :DexGuard NETWORK "Ethernet optimization" "LABEL:EthernetOptimization"
+if errorlevel 1 goto D
 
 echo.
 echo %c%+==============================================================================+
@@ -3083,75 +3209,12 @@ powercfg -setacvalueindex scheme_current sub_processor PERFBOOSTMODE 2 >nul 2>&1
 powercfg -setacvalueindex scheme_current sub_processor PERFBOOSTPOL 100 >nul 2>&1
 powercfg -setactive scheme_current >nul 2>&1
 set "_eth_pnp_found="
-for /f "delims=" %%j in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_NetworkAdapter -ErrorAction SilentlyContinue | Where-Object { $_.NetEnabled -eq $true -and $_.AdapterTypeId -eq 0 } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-    set "_eth_pnp_found=1"
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendEnabled" /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendOn" /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "FlowControl" /t REG_DWORD /d 3 /f >nul 2>&1
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SpeedDuplex" /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "WakeOnMagicPacket" /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "WakeOnPattern" /t REG_DWORD /d 0 /f >nul 2>&1
-)
-if not defined _eth_pnp_found for /f "tokens=1* delims=" %%i in ('wmic path Win32_NetworkAdapter where "NetEnabled=true and AdapterTypeId=0" get PNPDeviceID /format:value ^| findstr "PNPDeviceID"') do (
-    for /f "tokens=2 delims==" %%j in ("%%i") do (
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendEnabled" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendOn" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "FlowControl" /t REG_DWORD /d 3 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SpeedDuplex" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "WakeOnMagicPacket" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "WakeOnPattern" /t REG_DWORD /d 0 /f >nul 2>&1
-    )
-)
 
-echo %c%[8b/16] Disabling adapter power management, WoL, offloads and interrupt moderation...%u%
-for /f "tokens=*" %%A in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}" /s /v "*SpeedDuplex" 2^>nul ^| findstr /i "HKEY"') do (
-    reg add "%%A" /v "*ReceiveBuffers" /t REG_SZ /d "2048" /f >nul 2>&1
-    reg add "%%A" /v "*TransmitBuffers" /t REG_SZ /d "1024" /f >nul 2>&1
-    reg add "%%A" /v "EnablePME" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*DeviceSleepOnDisconnect" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*EEE" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*SelectiveSuspend" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*WakeOnMagicPacket" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*WakeOnPattern" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "AutoPowerSaveModeEnabled" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "EEELinkAdvertisement" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "EnableGreenEthernet" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "GigaLite" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "PnPCapabilities" /t REG_DWORD /d "24" /f >nul 2>&1
-    reg add "%%A" /v "PowerDownPll" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "PowerSavingMode" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "S5WakeOnLan" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "WakeOnLink" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*FlowControl" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*PMNSOffload" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*PMARPOffload" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "OBFFEnabled" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "DMACoalescing" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "EnableAspm" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "LatencyToleranceReporting" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*TCPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*TCPChecksumOffloadIPv6" /t REG_SZ /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*UDPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*UDPChecksumOffloadIPv6" /t REG_SZ /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*IPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*UsoIPv4" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*UsoIPv6" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*RscIPv4" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*RscIPv6" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*LsoV1IPv4" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*LsoV2IPv4" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*LsoV2IPv6" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*InterruptModeration" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "ITR" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "LogLinkStateEvent" /t REG_SZ /d "16" /f >nul 2>&1
-)
+echo %c%[8b/16] Adapter properties: use Network Tweaks ^> Adapter Tuning...%u%
 
 echo %c%[9/16] Configuring advanced Ethernet TCP settings...%u%
 netsh interface tcp set global autotuninglevel=normal >nul 2>&1
-netsh interface tcp set global chimney=enabled >nul 2>&1
 netsh interface tcp set global rss=enabled >nul 2>&1
-netsh interface tcp set global netdma=enabled >nul 2>&1
-netsh interface tcp set global dca=enabled >nul 2>&1
 netsh interface tcp set global ecncapability=enabled >nul 2>&1
 
 echo %c%[10/16] Configuring SMB file sharing optimization for Ethernet...%u%
@@ -3181,32 +3244,10 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProf
 reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Audio" /v "Scheduling Category" /t REG_SZ /d "High" /f >nul 2>&1
 
 echo %c%[13/16] Optimizing Ethernet hardware features...%u%
-for /f "tokens=3*" %%i in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}" /s /v ComponentId 2^>nul ^| findstr /C:"ms_tcpip"') do (
-    for /f "delims=\" tokens=6" %%k in ("%%i") do (
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*TCPUDPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*TCPUDPChecksumOffloadIPv6" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*LsoV2IPv4" /t REG_SZ /d "1" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*LsoV2IPv6" /t REG_SZ /d "1" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*RSS" /t REG_SZ /d "1" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*NumRssQueues" /t REG_SZ /d "4" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*FlowControl" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*JumboPacket" /t REG_SZ /d "9014" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*InterruptModeration" /t REG_SZ /d "1" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*ReceiveBuffers" /t REG_SZ /d "1024" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*TransmitBuffers" /t REG_SZ /d "1024" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*IPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*PriorityVLANTag" /t REG_SZ /d "3" /f >nul 2>&1
-    )
-)
 
 echo %c%[14/16] Configuring advanced congestion control for Ethernet...%u%
-netsh interface tcp set global congestionprovider=ctcp >nul 2>&1
-netsh interface tcp set supplemental custom congestionprovider=ctcp >nul 2>&1
 netsh interface tcp set global timestamps=disabled >nul 2>&1
 netsh interface tcp set global maxsynretransmissions=2 >nul 2>&1
-netsh interface tcp set global fastopen=enabled >nul 2>&1
-netsh interface tcp set global hystart=enabled >nul 2>&1
-netsh interface tcp set global prr=enabled >nul 2>&1
 
 echo %c%[15/16] Performing safe Ethernet network maintenance...%u%
 ipconfig /flushdns >nul 2>&1
@@ -3261,6 +3302,7 @@ echo %c%- Advanced hardware acceleration for maximum performance%u%
 echo %c%- Jumbo frame support for high-bandwidth applications%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto D
 
@@ -3295,6 +3337,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive universal network optimizations? (Y/N)%u%"
 if errorlevel 2 goto D
+call :DexGuard NETWORK "Universal network optimization" "LABEL:UniversalTweaks"
+if errorlevel 1 goto D
 
 echo.
 echo %c%+==============================================================================+
@@ -3413,64 +3457,8 @@ powercfg -setdcvalueindex scheme_current sub_processor PERFBOOSTMODE 1 >nul 2>&1
 powercfg -setdcvalueindex scheme_current sub_processor PERFBOOSTPOL 60 >nul 2>&1
 powercfg -setactive scheme_current >nul 2>&1
 set "_all_pnp_found="
-for /f "delims=" %%j in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_NetworkAdapter -ErrorAction SilentlyContinue | Where-Object { $_.NetEnabled -eq $true } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-    set "_all_pnp_found=1"
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendEnabled" /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendOn" /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "DeviceSelectiveSuspended" /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "EnableSelectiveSuspend" /t REG_DWORD /d 0 /f >nul 2>&1
-)
-if not defined _all_pnp_found for /f "tokens=1* delims=" %%i in ('wmic path Win32_NetworkAdapter where "NetEnabled=true" get PNPDeviceID /format:value ^| findstr "PNPDeviceID"') do (
-    for /f "tokens=2 delims==" %%j in ("%%i") do (
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendEnabled" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "SelectiveSuspendOn" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "DeviceSelectiveSuspended" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%j\Device Parameters" /v "EnableSelectiveSuspend" /t REG_DWORD /d 0 /f >nul 2>&1
-    )
-)
 
-echo %c%[8b/18] Disabling adapter power management, WoL, offloads and interrupt moderation...%u%
-for /f "tokens=*" %%A in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}" /s /v "*SpeedDuplex" 2^>nul ^| findstr /i "HKEY"') do (
-    reg add "%%A" /v "*ReceiveBuffers" /t REG_SZ /d "2048" /f >nul 2>&1
-    reg add "%%A" /v "*TransmitBuffers" /t REG_SZ /d "1024" /f >nul 2>&1
-    reg add "%%A" /v "EnablePME" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*DeviceSleepOnDisconnect" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*EEE" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*SelectiveSuspend" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*WakeOnMagicPacket" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*WakeOnPattern" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "AutoPowerSaveModeEnabled" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "EEELinkAdvertisement" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "EnableGreenEthernet" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "GigaLite" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "PnPCapabilities" /t REG_DWORD /d "24" /f >nul 2>&1
-    reg add "%%A" /v "PowerDownPll" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "PowerSavingMode" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "S5WakeOnLan" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "WakeOnLink" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*FlowControl" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*PMNSOffload" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*PMARPOffload" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "OBFFEnabled" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "DMACoalescing" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "EnableAspm" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "LatencyToleranceReporting" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*TCPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*TCPChecksumOffloadIPv6" /t REG_SZ /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*UDPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*UDPChecksumOffloadIPv6" /t REG_SZ /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*IPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-    reg add "%%A" /v "*UsoIPv4" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*UsoIPv6" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*RscIPv4" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*RscIPv6" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*LsoV1IPv4" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*LsoV2IPv4" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*LsoV2IPv6" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "*InterruptModeration" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "ITR" /t REG_SZ /d "0" /f >nul 2>&1
-    reg add "%%A" /v "LogLinkStateEvent" /t REG_SZ /d "16" /f >nul 2>&1
-)
+echo %c%[8b/18] Adapter properties: use Network Tweaks ^> Adapter Tuning...%u%
 
 echo %c%[9/18] Configuring SMB file sharing optimization...%u%
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters" /v "DisableBandwidthThrottling" /t REG_DWORD /d 1 /f >nul 2>&1
@@ -3496,57 +3484,8 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\ServiceProvider" /v "DnsPr
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\ServiceProvider" /v "NetbtPriority" /t REG_DWORD /d "7" /f >nul 2>&1
 
 echo %c%[10/18] Applying connection-type specific optimizations...%u%
-if "!CONN_TYPE!"=="WiFi" (
-    echo %c%  -^> Applying WiFi-specific optimizations...%u%
-    reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" /v "TcpInitialRTT" /t REG_DWORD /d 400 /f >nul 2>&1
-    netsh interface tcp set global autotuninglevel=normal >nul 2>&1
-    set "_wifi_conn_pnp_found="
-    for /f "delims=" %%b in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_NetworkAdapter -ErrorAction SilentlyContinue | Where-Object { $_.NetConnectionStatus -eq 2 -and $_.AdapterTypeId -eq 9 } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-        set "_wifi_conn_pnp_found=1"
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%b\Device Parameters" /v "ScanWhenAssociated" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%b\Device Parameters" /v "PowerSaveMode" /t REG_DWORD /d 0 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%b\Device Parameters" /v "RoamTrigger" /t REG_DWORD /d 80 /f >nul 2>&1
-    )
-    if not defined _wifi_conn_pnp_found for /f %%a in ('wmic path win32_networkadapter where "NetConnectionStatus=2 and AdapterTypeId=9" get PNPDeviceID /format:value ^| findstr "PNPDeviceID"') do (
-        for /f "tokens=2 delims==" %%b in ("%%a") do (
-            reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%b\Device Parameters" /v "ScanWhenAssociated" /t REG_DWORD /d 0 /f >nul 2>&1
-            reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%b\Device Parameters" /v "PowerSaveMode" /t REG_DWORD /d 0 /f >nul 2>&1
-            reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%b\Device Parameters" /v "RoamTrigger" /t REG_DWORD /d 80 /f >nul 2>&1
-        )
-    )
-) else if "!CONN_TYPE!"=="Ethernet" (
-    echo %c%  -^> Applying Ethernet-specific optimizations...%u%
-    reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" /v "TcpInitialRTT" /t REG_DWORD /d 300 /f >nul 2>&1
-    netsh interface tcp set global autotuninglevel=normal >nul 2>&1
-    set "_eth_conn_pnp_found="
-    for /f "delims=" %%b in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_NetworkAdapter -ErrorAction SilentlyContinue | Where-Object { $_.NetConnectionStatus -eq 2 -and $_.AdapterTypeId -eq 0 } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-        set "_eth_conn_pnp_found=1"
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%b\Device Parameters" /v "FlowControl" /t REG_DWORD /d 3 /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%b\Device Parameters" /v "SpeedDuplex" /t REG_DWORD /d 0 /f >nul 2>&1
-    )
-    if not defined _eth_conn_pnp_found for /f %%a in ('wmic path win32_networkadapter where "NetConnectionStatus=2 and AdapterTypeId=0" get PNPDeviceID /format:value ^| findstr "PNPDeviceID"') do (
-        for /f "tokens=2 delims==" %%b in ("%%a") do (
-            reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%b\Device Parameters" /v "FlowControl" /t REG_DWORD /d 3 /f >nul 2>&1
-            reg add "HKLM\SYSTEM\CurrentControlSet\Enum\%%b\Device Parameters" /v "SpeedDuplex" /t REG_DWORD /d 0 /f >nul 2>&1
-        )
-    )
-) else if "!CONN_TYPE!"=="Fiber" (
-    echo %c%  -^> Applying Fiber/High-speed optimizations...%u%
-    rem autotuninglevel is set to "normal", NOT "highlyrestricted" - the old
-    rem value here was backwards: highlyrestricted caps the TCP window to the
-    rem smallest size, which throttles throughput on exactly the fast, high
-    rem bandwidth-delay-product links this branch is meant to help.
-    reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" /v "TcpInitialRTT" /t REG_DWORD /d 200 /f >nul 2>&1
-    netsh interface tcp set global autotuninglevel=normal >nul 2>&1
-) else (
-    echo %c%  -^> Applying general network optimizations...%u%
-    netsh interface tcp set global autotuninglevel=normal >nul 2>&1
-)
-
-netsh interface tcp set global chimney=enabled >nul 2>&1
+netsh interface tcp set global autotuninglevel=normal >nul 2>&1
 netsh interface tcp set global rss=enabled >nul 2>&1
-netsh interface tcp set global netdma=enabled >nul 2>&1
-netsh interface tcp set global dca=enabled >nul 2>&1
 netsh interface tcp set global ecncapability=enabled >nul 2>&1
 
 echo %c%[11/18] Applying gaming mode network optimizations...%u%
@@ -3580,16 +3519,9 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" /v "TcpMaxConn
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" /v "EnableDCA" /t REG_DWORD /d 1 /f >nul 2>&1
 
 echo %c%[14/18] Configuring advanced congestion control...%u%
-netsh interface tcp set global congestionprovider=ctcp >nul 2>&1
-netsh interface tcp set supplemental custom congestionprovider=ctcp >nul 2>&1
 netsh interface tcp set global timestamps=disabled >nul 2>&1
 netsh interface tcp set global nonsackrttresiliency=disabled >nul 2>&1
 netsh interface tcp set global maxsynretransmissions=2 >nul 2>&1
-netsh interface tcp set global fastopen=enabled >nul 2>&1
-netsh interface tcp set global fastopenfallback=enabled >nul 2>&1
-netsh interface tcp set global hystart=enabled >nul 2>&1
-netsh interface tcp set global prr=enabled >nul 2>&1
-netsh interface tcp set global pacingprofile=off >nul 2>&1
 
 echo %c%[15/18] Applying network security optimizations...%u%
 netsh advfirewall set allprofiles state on >nul 2>&1
@@ -3599,10 +3531,15 @@ if !errorlevel! neq 0 (
     sc config "BFE" start= auto >nul 2>&1
     net start "BFE" >nul 2>&1
 )
+netsh advfirewall firewall delete rule name="Block Port 135" >nul 2>&1
 netsh advfirewall firewall add rule name="Block Port 135" dir=in action=block protocol=TCP localport=135 >nul 2>&1
+netsh advfirewall firewall delete rule name="Block Port 137" >nul 2>&1
 netsh advfirewall firewall add rule name="Block Port 137" dir=in action=block protocol=UDP localport=137 >nul 2>&1
+netsh advfirewall firewall delete rule name="Block Port 138" >nul 2>&1
 netsh advfirewall firewall add rule name="Block Port 138" dir=in action=block protocol=UDP localport=138 >nul 2>&1
+netsh advfirewall firewall delete rule name="Block Port 139" >nul 2>&1
 netsh advfirewall firewall add rule name="Block Port 139" dir=in action=block protocol=TCP localport=139 >nul 2>&1
+netsh advfirewall firewall delete rule name="Block Port 445" >nul 2>&1
 netsh advfirewall firewall add rule name="Block Port 445" dir=in action=block protocol=TCP localport=445 >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" /v "RequireSecuritySignature" /t REG_DWORD /d 1 /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" /v "EnableSecuritySignature" /t REG_DWORD /d 1 /f >nul 2>&1
@@ -3610,25 +3547,6 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" /v "SMB
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" /v "NoNameReleaseOnDemand" /t REG_DWORD /d 1 /f >nul 2>&1
 
 echo %c%[16/18] Optimizing hardware-level network adapter features...%u%
-for /f "tokens=3*" %%i in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}" /s /v ComponentId 2^>nul ^| findstr /C:"ms_tcpip"') do (
-    for /f "delims=\" tokens=6" %%k in ("%%i") do (
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*TCPUDPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*TCPUDPChecksumOffloadIPv6" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*LsoV2IPv4" /t REG_SZ /d "1" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*LsoV2IPv6" /t REG_SZ /d "1" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*RSS" /t REG_SZ /d "1" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*NumRssQueues" /t REG_SZ /d "4" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*FlowControl" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*JumboPacket" /t REG_SZ /d "9014" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*InterruptModeration" /t REG_SZ /d "1" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*ReceiveBuffers" /t REG_SZ /d "1024" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*TransmitBuffers" /t REG_SZ /d "1024" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*IPChecksumOffloadIPv4" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*PriorityVLANTag" /t REG_SZ /d "3" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*VMQ" /t REG_SZ /d "0" /f >nul 2>&1
-        reg add "HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\%%k" /v "*SRIOV" /t REG_SZ /d "0" /f >nul 2>&1
-    )
-)
 
 echo %c%[17/18] Performing safe network maintenance and cleanup...%u%
 ipconfig /flushdns >nul 2>&1
@@ -3731,6 +3649,7 @@ echo %c%- Hardware acceleration features have been enabled for all supported net
 echo %c%- Universal optimizations provide maximum performance across all network scenarios%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto D
 
@@ -3783,6 +3702,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply Intel CPU optimizations? (Y/N)%u%"
 if errorlevel 2 goto E
+call :DexGuard CPU "Intel CPU optimization" "LABEL:IntelOptimization,DexCpuOptimizeCore,DexCpuLegacyRepair"
+if errorlevel 1 goto E
 
 echo.
 echo %c%+==============================================================================+
@@ -3801,6 +3722,7 @@ echo %c%- Intel XTU / BIOS limits ^(PL1, PL2, ICCMAX^) decide sustained boost, n
 echo %c%- Monitor temperatures with HWiNFO64 after applying%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto TweaksMenu
 
@@ -3829,6 +3751,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply AMD Ryzen CPU optimizations? (Y/N)%u%"
 if errorlevel 2 goto E
+call :DexGuard CPU "Ryzen CPU optimization" "LABEL:RyzenOptimization,DexCpuOptimizeCore,DexCpuLegacyRepair"
+if errorlevel 1 goto E
 
 echo.
 echo %c%+==============================================================================+
@@ -3848,6 +3772,7 @@ echo %c%- Enable PBO / EXPO in BIOS for extra boost and memory speed%u%
 echo %c%- Monitor with HWiNFO64 or Ryzen Master%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto TweaksMenu
 
@@ -3874,6 +3799,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply universal CPU optimizations? (Y/N)%u%"
 if errorlevel 2 goto E
+call :DexGuard CPU "Universal CPU optimization" "LABEL:UniversalCPU,DexCpuOptimizeCore,DexCpuLegacyRepair"
+if errorlevel 1 goto E
 
 echo.
 echo %c%+==============================================================================+
@@ -3888,6 +3815,7 @@ echo +==========================================================================
 echo.
 call :DexCpuSummary
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto TweaksMenu
 
@@ -4017,6 +3945,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply memory performance optimizations? (Y/N)%u%"
 if errorlevel 2 goto TweaksMenu
+call :DexGuard MEMORY "Memory optimization" "LABEL:F"
+if errorlevel 1 goto TweaksMenu
 
 echo.
 echo %c%+==============================================================================+
@@ -4154,6 +4084,7 @@ if "!RAM_PROFILE!"=="MAXIMUM" echo %c%- Large system cache enabled for high-RAM 
 if "!RAM_PROFILE!"=="LOW" echo %c%- Conservative settings applied for low-RAM systems%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto TweaksMenu
 
@@ -4180,6 +4111,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply mouse and keyboard optimizations? Press Y or N to continue.%u%"
 if errorlevel 2 goto TweaksMenu
+call :DexGuard INPUT "Mouse and keyboard optimization" "LABEL:G"
+if errorlevel 1 goto TweaksMenu
 cls
 echo.
 echo %c%+==============================================================================+
@@ -4299,6 +4232,7 @@ echo %c%- Input lag reduced through hardware optimizations%u%
 echo %c%- Gaming applications will benefit from raw input%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto TweaksMenu
 
@@ -4321,10 +4255,13 @@ echo.
 echo %red%%underline%Network Notice:%u%
 echo %c%This optimization will temporarily interrupt network connectivity.%u%
 echo %c%Active downloads and streaming may be affected during the process.%u%
+echo %orange%A fixed IP address set by hand is removed by the IP reset. Write it down first.%u%
 echo.
 echo.
 call :DexChoice "YN" "%c%Apply network connectivity optimizations? Press Y to proceed, N to cancel.%u%"
 if errorlevel 2 goto TweaksMenu
+call :DexGuard NETWORK "Internet refresher" "LABEL:H"
+if errorlevel 1 goto TweaksMenu
 
 echo.
 echo %c%Current DNS configuration:%u%
@@ -4366,32 +4303,11 @@ rem TcpWindowSize/GlobalMaxTcpWindowSize intentionally skipped - a hardcoded
 rem window overrides Windows' own auto-tuning and can cap throughput.
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" /v DefaultTTL             /t REG_DWORD /d 64     /f >nul 2>&1
 echo %c%[6/10] Configuring DNS Servers for All Connected Adapters...%u%
-if "!NET_SWITCH_DNS!"=="true" (
-    for /f "tokens=1,2,3,* delims= " %%A in ('
-        netsh interface show interface ^
-        ^| findstr /I "Connected" ^
-        ^| findstr /I "Dedicated"
-    ') do (
-        for /f "tokens=* delims= " %%I in ("%%D") do (
-            echo    Interface detected: "%%I"
-
-            netsh interface ip set dns name="%%I" static 1.1.1.1 primary   >nul 2>&1
-            netsh interface ip add dns name="%%I" 1.0.0.1 index=2         >nul 2>&1
-
-            netsh interface ipv6 add dns name="%%I" 2606:4700:4700::1111 index=1 >nul 2>&1
-            netsh interface ipv6 add dns name="%%I" 2606:4700:4700::1001 index=2 >nul 2>&1
-
-            echo  - DNS set on "%%I"
-        )
-    )
-) else (
-    echo %c%  -^> Keeping your existing DNS configuration%u%
-)
+if "!NET_SWITCH_DNS!"=="true" (echo %c%  -^> Done at the end, with its own undo entry%u%) else (echo %c%  -^> Keeping your existing DNS configuration%u%)
 call :DexSleep 1
 echo %c%[7/10] Optimizing Network Stack Settings...%u%
 netsh int tcp set global autotuninglevel=normal  >nul 2>&1
 netsh int tcp set global rss=enabled             >nul 2>&1
-netsh int tcp set global netdma=enabled          >nul 2>&1
 netsh int tcp set global ecncapability=enabled   >nul 2>&1
 netsh int tcp set global timestamps=disabled      >nul 2>&1
 echo %c%[8/10] Restarting Network Adapters...%u%
@@ -4443,6 +4359,8 @@ if "!NET_SWITCH_DNS!"=="true" (
     echo.
 )
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
+if "!NET_SWITCH_DNS!"=="true" call :DexEngine dns-quick
 call :DexWaitKey
 goto TweaksMenu
 
@@ -4484,7 +4402,9 @@ call :DexHeader "Service Tweaks"
 echo.
 call :DexTableHead "MODE"
 call :DexRow 1 "Quick Mode" "10 category prompts, group-based" HIGH
-call :DexRow 2 "Advanced Mode" "Individual per-service control" HIGH
+call :DexRow 2 "Advanced Mode" "Service groups, 11 choices" HIGH
+call :DexRow 3 "Live Service Auditor" "What runs now, one by one, undo" MOD
+call :DexRow 4 "Optional Devices" "Unused devices, one by one, undo" MOD EXP
 echo.
 call :DexRiskLegend
 call :DexFooter
@@ -4492,6 +4412,8 @@ set "svc_mode="
 set /p "svc_mode= %grey%Choose an option%u% %c%%DEX_ARROW%%u% "
 if "!svc_mode!"=="1" goto IQuickMode
 if "!svc_mode!"=="2" goto IAdvanced
+if "!svc_mode!"=="3" goto ServiceAuditor
+if "!svc_mode!"=="4" goto DeviceControl
 if "!svc_mode!"=="0" goto TweaksMenu
 if /I "!svc_mode!"=="H" goto menu
 if /I "!svc_mode!"=="C" goto GlobalSearch
@@ -4666,6 +4588,8 @@ echo %c%+=======================================================================
 echo ^|                       SERVICE OPTIMIZATION IN PROGRESS                       ^|
 echo +==============================================================================+%u%
 echo.
+call :DexGuard SERVICES "Service Tweaks: quick mode" "SVCALL+LABEL:DisableThirdPartyTelemetry+FILE:%APPDATA%\Code\User\settings.json+REG:HKCU\Environment|DOTNET_CLI_TELEMETRY_OPTOUT+REG:HKCU\Environment|POWERSHELL_TELEMETRY_OPTOUT"
+if errorlevel 1 goto ISelectMode
 
 if "%DISABLE_TELEMETRY%"=="true" (
     echo %c%[1/12] Disabling Windows Telemetry and Data Collection...%u%
@@ -4743,6 +4667,8 @@ call :EnableCriticalServices
 
 echo %c%[12/12] Applying Final Configurations...%u%
 call :ApplyFinalServiceConfigurations
+call :DexSeal
+call :MarkRebootRequired "Service start types changed"
 
 echo.
 echo %c%+==============================================================================+
@@ -4809,45 +4735,163 @@ if "%DISABLE_BLOAT%"=="true" (
     echo %c%- Useless Bloat Services: ENABLED%u%
 )
 echo.
-echo %green%Total Services Optimized: Over 250+ background services managed%u%
+echo %c%Undo: Backup / Restore ^> Undo individual changes.%u%
 echo %red%Note: Changes will take effect after restart.%u%
-echo.
-echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
-call :DexWaitKey
-
-echo.
-echo %c%+==============================================================================+
-echo ^|                     DEVICE MANAGER TWEAKS                                   ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Disables unnecessary Device Manager devices to reduce interrupt overhead and%u%
-echo %c%background activity. Devices can be re-enabled in Device Manager at any time.%u%
-echo.
-call :DexChoice "YN" "%c%Disable unnecessary Device Manager devices? (Y/N)%u%"
-if errorlevel 2 goto TweaksMenu
-
-echo.
-echo %c%Scanning and disabling devices... ^(this may take a moment^)%u%
-echo.
-setlocal enabledelayedexpansion
-set "DM_DEVICES=ACPI Processor Aggregator|ACPI Thermal Zone|ACPI Wake Alarm|AMD Controller Emulation|AMD Crash Defender|AMD PSP|Composite Bus Enumerator|Direct memory access controller|High Precision Event Timer|Intel Management Engine|Intel(R) Dynamic Application Loader Host Interface|Intel(R) Management Engine Interface #1|Intel(R) Management Engine WMI Provider|Intel(R) Platform Monitoring Technology Device|Intel(R) SMBus - 7AA3|Intel(R) SPI (Flash) Controller - 7AA4|Microsoft Device Association Root Enumerator|Microsoft GS Wavetable Synth|Microsoft Hyper-V Virtualization Infrastructure Driver|Microsoft Hypervisor Service|Microsoft Kernel Debug Network Adapter|Microsoft Print to PDF|Microsoft Radio Device Enumeration Bus|Microsoft RRAS Root Enumerator|Microsoft Virtual Drive Enumerator|Microsoft Windows Management Interface for ACPI|NDIS Virtual Network Adapter Enumerator|NVIDIA High Definition Audio|Numeric Data Processor|Programmable interrupt controller|Remote Desktop Device Redirector Bus|Resource Hub proxy device|Root Print Queue|System Timer|UMBus Root Bus Enumerator|WAN Miniport (IKEv2)|WAN Miniport (IP)|WAN Miniport (IPv6)|WAN Miniport (L2TP)|WAN Miniport (Network Monitor)|WAN Miniport (PPPOE)|WAN Miniport (PPTP)|WAN Miniport (SSTP)"
-for %%D in ("%DM_DEVICES:^|=" "%") do (
-    set "_dev=%%~D"
-    powershell -NoProfile -NonInteractive -Command "try { Get-PnpDevice -FriendlyName '!_dev!' -ErrorAction Stop | Disable-PnpDevice -Confirm:$false -ErrorAction Stop; Write-Host 'OK' } catch { Write-Host 'SKIP' }" 2>nul <nul | findstr /i "OK" >nul 2>&1
-    if !errorlevel! equ 0 echo %green%  [+] Disabled: !_dev!%u%
-)
-endlocal
-echo.
-echo %green%Device Manager tweaks applied.%u%
-echo %c%Note: Re-enable devices in Device Manager if issues occur.%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
 call :DexWaitKey
 goto TweaksMenu
 
+:DeviceControl
+rem Replaces the old bulk "Device Manager" list, which tried to disable ACPI, the
+rem AMD PSP, Intel ME, DMA and timers by name on every PC, with no backup.
+call :SetupConsole
+call :DexHeader "Optional Devices"
+echo.
+call :DexEngine devices
+echo.
+call :DexRiskLegend EXP
+call :DexFooter 0HCX U "Undo a device change"
+call :DexAsk "Device number to enable or disable"
+if not defined DEX_PICK goto ISelectMode
+if /I "!DEX_PICK!"=="0" goto ISelectMode
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=DEVICE"
+    set "DEX_UNDO_BACK=DeviceControl"
+    goto UndoCenter
+)
+echo.
+set "DEX_A1=!DEX_PICK!"
+call :DexEngine device-plan
+call :DexRunPlan
+goto DeviceControl
+
+:ServiceAuditor
+call :SetupConsole
+call :DexHeader "Live Service Auditor"
+echo.
+call :DexEngine svc-cats
+echo.
+call :DexFooter 0HCX P "Programs running now" U "Undo a change"
+call :DexAsk "Category number"
+if not defined DEX_PICK goto ISelectMode
+if "!DEX_PICK!"=="0" goto ISelectMode
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=SERVICES"
+    set "DEX_UNDO_BACK=ServiceAuditor"
+    goto UndoCenter
+)
+if /I "!DEX_PICK!"=="P" goto ProcessAuditor
+set "DEX_SVC_CAT=!DEX_PICK!"
+goto ServiceAuditorList
+
+:ServiceAuditorList
+call :SetupConsole
+call :DexHeader "Live Service Auditor"
+echo.
+set "DEX_A1=!DEX_SVC_CAT!"
+call :DexEngine svc-list
+if not "!DEX_ERC!"=="0" (
+    pause
+    goto ServiceAuditor
+)
+echo.
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Service number, to see what it does"
+if not defined DEX_PICK goto ServiceAuditor
+if "!DEX_PICK!"=="0" goto ServiceAuditor
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=SERVICES"
+    set "DEX_UNDO_BACK=ServiceAuditorList"
+    goto UndoCenter
+)
+set "DEX_SVC_NUM=!DEX_PICK!"
+goto ServiceAuditorItem
+
+:ServiceAuditorItem
+call :SetupConsole
+call :DexHeader "Service"
+echo.
+set "DEX_A1=!DEX_SVC_NUM!"
+call :DexEngine svc-info
+echo.
+if not "!DEX_ERC!"=="0" (
+    pause
+    goto ServiceAuditorList
+)
+call :DexTableHead "ACTION"
+call :DexRow 1 "Disable" "Stops now, does not start again" MOD
+call :DexRow 2 "Start on demand" "Windows starts it when needed" LOW
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto ServiceAuditorList
+if "!DEX_PICK!"=="0" goto ServiceAuditorList
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=SERVICES"
+    set "DEX_UNDO_BACK=ServiceAuditorItem"
+    goto UndoCenter
+)
+if "!DEX_PICK!"=="1" (
+    set "DEX_A1=!DEX_SVC_NUM!"
+    set "DEX_A2=Disabled"
+    echo.
+    call :DexEngine svc-plan
+    call :DexRunPlan
+    goto ServiceAuditor
+)
+if "!DEX_PICK!"=="2" (
+    set "DEX_A1=!DEX_SVC_NUM!"
+    set "DEX_A2=Manual"
+    echo.
+    call :DexEngine svc-plan
+    call :DexRunPlan
+    goto ServiceAuditor
+)
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto ServiceAuditorItem
+
+:ProcessAuditor
+call :SetupConsole
+call :DexHeader "Programs running now"
+echo.
+call :DexEngine proc-list
+echo.
+echo  %grey%Ending a program is temporary and cannot be undone: open it again to go back.%u%
+call :DexFooter 0HCX
+call :DexAsk "Program number to end"
+if not defined DEX_PICK goto ServiceAuditor
+if "!DEX_PICK!"=="0" goto ServiceAuditor
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+echo.
+call :DexChoice "YN" " End it now? Unsaved work in that program is lost. [Y/N]: " "/N"
+if errorlevel 2 goto ProcessAuditor
+set "DEX_A1=!DEX_PICK!"
+call :DexEngine proc-end
+echo.
+pause
+goto ProcessAuditor
+
 :DisableService
 rem Delayed expansion is already enabled globally.
 set "serviceName=%~1"
+if not "!DEX_PROTECTED_SVCS:;%~1;=!"=="!DEX_PROTECTED_SVCS!" (
+    echo %grey%    -^> Protected, kept: !serviceName!%u%
+    exit /b
+)
 sc query "!serviceName!" >nul 2>&1
 if !errorlevel! equ 0 (
     sc config "!serviceName!" start= disabled >nul 2>&1
@@ -4862,15 +4906,38 @@ if !errorlevel! equ 0 (
 exit /b
 
 :DisableServiceWildcard
-rem Delayed expansion is already enabled globally.
-set "servicePattern=%1"
-for /f "skip=1 tokens=2" %%s in ('sc query type= service state= all ^| findstr "SERVICE_NAME"') do (
-    echo %%s | findstr /i "!servicePattern!" >nul && (
-        sc config "%%s" start= disabled >nul 2>&1
-        if !errorlevel! equ 0 (
-            echo %green%    -^> Disabled wildcard: %%s%u%
-        )
+rem Usage: call :DisableServiceWildcard "Text"   matches service names only.
+rem The old loop read "sc query" with a filter that also removed the line it
+rem skipped, and it ignored protected services.
+set "servicePattern=%~1"
+rem It reads the registry because the labels printed by sc.exe are translated.
+for /f "tokens=4,* delims=\" %%s in ('reg query "HKLM\SYSTEM\CurrentControlSet\Services" /k /f "%~1" 2^>nul ^| findstr /B /I "HKEY_"') do (
+    rem A service type ends in 0; driver types (0x1, 0x2, 0x8) are never touched.
+    reg query "HKLM\SYSTEM\CurrentControlSet\Services\%%t" /v Type 2>nul | findstr /R /C:"0x[0-9a-f]*0$" >nul && call :DisableService "%%t"
+)
+exit /b
+
+:DexServiceManual
+rem Usage: call :DexServiceManual name [name ...]   Disabled stays Disabled only
+rem for protected services; everything else becomes on-demand.
+for %%s in (%*) do (
+    if "!DEX_PROTECTED_SVCS:;%%~s;=!"=="!DEX_PROTECTED_SVCS!" (
+        sc config "%%~s" start= demand >nul 2>&1
+        if not errorlevel 1 echo %green%    -^> Manual: %%~s%u%
     )
+)
+exit /b
+
+:DexServiceEnsure
+rem Usage: call :DexServiceEnsure name type   repairs a Disabled service only,
+rem so a start type the user or Windows chose is never overwritten.
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\%~1" /v Start 2>nul | findstr /R /C:"0x4$" >nul
+if errorlevel 1 exit /b
+sc config "%~1" start= %~2 >nul 2>&1
+if errorlevel 1 (
+    echo %red%    -^> Could not enable: %~1%u%
+) else (
+    echo %green%    -^> Enabled again: %~1%u%
 )
 exit /b
 
@@ -4896,7 +4963,7 @@ set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
 goto IAdvanced
 
 :IAdv_DisableAll
-call :RequireExpertMode "Disabling every optional service can remove networking, security, backup, printing and device capabilities."
+call :RequireExpertMode "Disabling every optional service can remove networking, backup, printing and device capabilities." "SVCALL+LABEL:DisableThirdPartyTelemetry+FILE:%APPDATA%\Code\User\settings.json+REG:HKCU\Environment|DOTNET_CLI_TELEMETRY_OPTOUT+REG:HKCU\Environment|POWERSHELL_TELEMETRY_OPTOUT" SERVICES
 if errorlevel 1 goto IAdvanced
 call :SetupConsole
 echo.
@@ -4952,6 +5019,8 @@ echo %c%  Tip: press Enter without typing anything to skip a category ^(same as 
 echo.
 echo %c%========================== PRESS ANY KEY TO BEGIN ==========================%u%
 pause >nul
+call :DexGuard SERVICES "Service Tweaks: category mode" "SVCALL+LABEL:DisableThirdPartyTelemetry+FILE:%APPDATA%\Code\User\settings.json+REG:HKCU\Environment|DOTNET_CLI_TELEMETRY_OPTOUT+REG:HKCU\Environment|POWERSHELL_TELEMETRY_OPTOUT"
+if errorlevel 1 goto IAdvanced
 
 call :SetupConsole
 echo.
@@ -4970,8 +5039,8 @@ set /p "G1=%c%D / M / K >%u% "
 if not defined G1 set "G1=K"
 if /i "!G1!"=="D" call :DisableTelemetryServices
 if /i "!G1!"=="M" (
-    for %%s in (DiagTrack dmwappushservice diagsvc DPS WerSvc wercplsupport WdiServiceHost WdiSystemHost PcaSvc wisvc RetailDemo lfsvc MapsBroker GraphicsPerfSvc Sense SensorDataService SensorService SensrSvc DisplayEnhancementService) do sc config %%s start= demand >nul 2>&1
-    sc config "diagnosticshub.standardcollector.service" start= demand >nul 2>&1
+    call :DexServiceManual DiagTrack dmwappushservice diagsvc DPS WerSvc wercplsupport WdiServiceHost WdiSystemHost PcaSvc wisvc RetailDemo lfsvc MapsBroker GraphicsPerfSvc Sense SensorDataService SensorService SensrSvc DisplayEnhancementService
+    call :DexServiceManual "diagnosticshub.standardcollector.service"
 )
 
 call :SetupConsole
@@ -4990,7 +5059,7 @@ set /p "G2=%c%D / M / K >%u% "
 if not defined G2 set "G2=K"
 if /i "!G2!"=="D" call :DisableOEMServices
 if /i "!G2!"=="M" (
-    for %%s in (HPAppHelperCap HPDiagsCap HPNetworkCap HPOmenCap HPPrintScanDoctorService HPSysInfoCap HpTouchpointAnalyticsService DCUService cplspcon igccservice jhi_service IntelAudioService RtkAudioUniversalService SynTPEnhService ClickToRunSvc VSInstallerElevationService) do sc config %%s start= demand >nul 2>&1
+    call :DexServiceManual HPAppHelperCap HPDiagsCap HPNetworkCap HPOmenCap HPPrintScanDoctorService HPSysInfoCap HpTouchpointAnalyticsService DCUService cplspcon igccservice jhi_service IntelAudioService RtkAudioUniversalService SynTPEnhService ClickToRunSvc VSInstallerElevationService
 )
 
 call :SetupConsole
@@ -5009,7 +5078,7 @@ set /p "G3=%c%D / M / K >%u% "
 if not defined G3 set "G3=K"
 if /i "!G3!"=="D" call :DisableUnusedNetworkServices
 if /i "!G3!"=="M" (
-    for %%s in (ALG NetTcpPortSharing RemoteAccess RemoteRegistry WinRM wcncsvc WMPNetworkSvc ssh-agent upnphost SSDPSRV lltdsvc dot3svc icssvc SharedAccess WFDSConMgrSvc RasAuto RasMan SstpSvc WwanSvc Wecsvc WebClient fdPHost FDResPub lmhosts NcbService NcdAutoSetup Netlogon Netman NetSetupSvc p2pimsvc p2psvc PeerDistSvc PNRPAutoReg PNRPsvc RpcLocator SNMPTrap Eaphost IKEEXT PolicyAgent) do sc config %%s start= demand >nul 2>&1
+    call :DexServiceManual ALG NetTcpPortSharing RemoteAccess RemoteRegistry WinRM wcncsvc WMPNetworkSvc ssh-agent upnphost SSDPSRV lltdsvc dot3svc icssvc SharedAccess WFDSConMgrSvc RasAuto RasMan SstpSvc WwanSvc Wecsvc WebClient fdPHost FDResPub lmhosts NcbService NcdAutoSetup Netlogon Netman NetSetupSvc p2pimsvc p2psvc PeerDistSvc PNRPAutoReg PNRPsvc RpcLocator SNMPTrap Eaphost IKEEXT PolicyAgent
 )
 
 call :SetupConsole
@@ -5029,7 +5098,7 @@ set /p "G4=%c%D / M / K >%u% "
 if not defined G4 set "G4=K"
 if /i "!G4!"=="D" call :DisableXboxServices
 if /i "!G4!"=="M" (
-    for %%s in (XblAuthManager XblGameSave XboxGipSvc XboxNetApiSvc GamingServices GamingServicesNet GameInputSvc InstallService ClipSVC LicenseManager) do sc config %%s start= demand >nul 2>&1
+    call :DexServiceManual XblAuthManager XblGameSave XboxGipSvc XboxNetApiSvc GamingServices GamingServicesNet GameInputSvc InstallService ClipSVC LicenseManager
 )
 
 call :SetupConsole
@@ -5048,8 +5117,8 @@ set /p "G5=%c%D / M / K >%u% "
 if not defined G5 set "G5=K"
 if /i "!G5!"=="D" call :DisableGamingHardwareServices
 if /i "!G5!"=="M" (
-    for %%s in (RzActionSvc LogiRegistryService LGHUBUpdaterService CorsairService MSI_Central_Service ASUSOptimization logi_lamparray_service) do sc config %%s start= demand >nul 2>&1
-    sc config "Razer Game Scanner Service" start= demand >nul 2>&1
+    call :DexServiceManual RzActionSvc LogiRegistryService LGHUBUpdaterService CorsairService MSI_Central_Service ASUSOptimization logi_lamparray_service
+    call :DexServiceManual "Razer Game Scanner Service"
 )
 
 call :SetupConsole
@@ -5085,7 +5154,7 @@ set /p "G7=%c%D / M / K >%u% "
 if not defined G7 set "G7=K"
 if /i "!G7!"=="D" call :DisablePerformanceServices
 if /i "!G7!"=="M" (
-    for %%s in (SysMain WSearch PimIndexMaintenanceSvc MapsBroker lfsvc GraphicsPerfSvc WalletService) do sc config %%s start= demand >nul 2>&1
+    call :DexServiceManual SysMain WSearch PimIndexMaintenanceSvc MapsBroker lfsvc GraphicsPerfSvc WalletService
 )
 
 call :SetupConsole
@@ -5108,7 +5177,7 @@ if /i "!G8!"=="D" (
     call :DisableBluetoothServices
 )
 if /i "!G8!"=="M" (
-    for %%s in (WbioSrvc SCardSvr ScDeviceEnum SCPolicySvc NgcCtnrSvc NgcSvc NaturalAuthentication SEMgrSvc WpcMonSvc SDRSVC fhsvc wbengine swprv refsdedupsvc svsvc workfolderssvc BTAGService BthAvctpSvc bthserv) do sc config %%s start= demand >nul 2>&1
+    call :DexServiceManual WbioSrvc SCardSvr ScDeviceEnum SCPolicySvc NgcCtnrSvc NgcSvc NaturalAuthentication SEMgrSvc WpcMonSvc SDRSVC fhsvc wbengine swprv refsdedupsvc svsvc workfolderssvc BTAGService BthAvctpSvc bthserv
 )
 
 call :SetupConsole
@@ -5127,9 +5196,9 @@ set /p "G9=%c%D / M / K >%u% "
 if not defined G9 set "G9=K"
 if /i "!G9!"=="D" call :DisablePrintServices
 if /i "!G9!"=="M" (
-    for %%s in (Spooler PrintNotify stisvc WiaRpc FrameServer FrameServerMonitor) do sc config %%s start= demand >nul 2>&1
-    sc config "PrintDeviceConfigurationService" start= demand >nul 2>&1
-    sc config "PrintScanBrokerService" start= demand >nul 2>&1
+    call :DexServiceManual Spooler PrintNotify stisvc WiaRpc FrameServer FrameServerMonitor
+    call :DexServiceManual "PrintDeviceConfigurationService"
+    call :DexServiceManual "PrintScanBrokerService"
 )
 
 call :SetupConsole
@@ -5147,7 +5216,7 @@ set /p "G10=%c%D / M / K >%u% "
 if not defined G10 set "G10=K"
 if /i "!G10!"=="D" call :DisableHyperVServices
 if /i "!G10!"=="M" (
-    for %%s in (HvHost vmicguestinterface vmicheartbeat vmickvpexchange vmicrdv vmicshutdown vmictimesync vmicvmsession vmicvss) do sc config %%s start= demand >nul 2>&1
+    call :DexServiceManual HvHost vmicguestinterface vmicheartbeat vmickvpexchange vmicrdv vmicshutdown vmictimesync vmicvmsession vmicvss
 )
 
 call :SetupConsole
@@ -5166,8 +5235,8 @@ set /p "G11=%c%D / M / K >%u% "
 if not defined G11 set "G11=K"
 if /i "!G11!"=="D" call :DisableWindowsFeaturesServices
 if /i "!G11!"=="M" (
-    for %%s in (AarSvc BcastDVRUserService CaptureService CDPUserSvc DevicePickerUserSvc DevicesFlowUserSvc MessagingService OneSyncSvc PhoneSvc PushToInstall SmsRouter WalletService) do sc config %%s start= demand >nul 2>&1
-    sc config "diagnosticshub.standardcollector.service" start= demand >nul 2>&1
+    call :DexServiceManual AarSvc BcastDVRUserService CaptureService CDPUserSvc DevicePickerUserSvc DevicesFlowUserSvc MessagingService OneSyncSvc PhoneSvc PushToInstall SmsRouter WalletService
+    call :DexServiceManual "diagnosticshub.standardcollector.service"
 )
 
 echo.
@@ -5179,6 +5248,9 @@ call :EnableCriticalServices
 call :ApplyFinalServiceConfigurations
 
 :IAdv_Complete
+call :DexSeal
+call :MarkRebootRequired "Service start types changed"
+pause
 call :SetupConsole
 echo.
 echo.
@@ -5301,13 +5373,13 @@ exit /b
 
 :EnableXboxServices
 echo %c%    Enabling Xbox services...%u%
-sc config "XblAuthManager" start= manual >nul 2>&1
-sc config "XblGameSave" start= manual >nul 2>&1
-sc config "XboxGipSvc" start= manual >nul 2>&1
-sc config "XboxNetApiSvc" start= manual >nul 2>&1
+sc config "XblAuthManager" start= demand >nul 2>&1
+sc config "XblGameSave" start= demand >nul 2>&1
+sc config "XboxGipSvc" start= demand >nul 2>&1
+sc config "XboxNetApiSvc" start= demand >nul 2>&1
 sc config "GamingServices" start= auto >nul 2>&1
 sc config "GamingServicesNet" start= auto >nul 2>&1
-sc config "GameInputSvc" start= manual >nul 2>&1
+sc config "GameInputSvc" start= demand >nul 2>&1
 echo %green%    -^> Xbox services enabled%u%
 exit /b
 
@@ -5485,43 +5557,43 @@ exit /b
 
 :EnableCriticalServices
 echo %c%    Ensuring critical services remain enabled...%u%
-sc config "AudioEndpointBuilder" start= auto >nul 2>&1
-sc config "Audiosrv" start= auto >nul 2>&1
-sc config "BFE" start= auto >nul 2>&1
-sc config "BrokerInfrastructure" start= auto >nul 2>&1
-sc config "camsvc" start= auto >nul 2>&1
-sc config "CoreMessagingRegistrar" start= auto >nul 2>&1
-sc config "CryptSvc" start= auto >nul 2>&1
-sc config "DcomLaunch" start= auto >nul 2>&1
-sc config "DeviceAssociationService" start= auto >nul 2>&1
-sc config "Dhcp" start= auto >nul 2>&1
-sc config "DispBrokerDesktopSvc" start= auto >nul 2>&1
-sc config "Dnscache" start= auto >nul 2>&1
-sc config "EventLog" start= auto >nul 2>&1
-sc config "EventSystem" start= auto >nul 2>&1
-sc config "gpsvc" start= auto >nul 2>&1
-sc config "LanmanServer" start= auto >nul 2>&1
-sc config "mpssvc" start= auto >nul 2>&1
-sc config "netprofm" start= auto >nul 2>&1
-sc config "NlaSvc" start= auto >nul 2>&1
-sc config "nsi" start= auto >nul 2>&1
-sc config "PlugPlay" start= manual >nul 2>&1
-sc config "Power" start= auto >nul 2>&1
-sc config "ProfSvc" start= auto >nul 2>&1
-sc config "RpcEptMapper" start= auto >nul 2>&1
-sc config "RpcSs" start= auto >nul 2>&1
-sc config "SamSs" start= auto >nul 2>&1
-sc config "Schedule" start= auto >nul 2>&1
-sc config "SENS" start= auto >nul 2>&1
-sc config "StateRepository" start= auto >nul 2>&1
-sc config "SystemEventsBroker" start= auto >nul 2>&1
-sc config "TrustedInstaller" start= manual >nul 2>&1
-sc config "UserManager" start= auto >nul 2>&1
-sc config "Wcmsvc" start= auto >nul 2>&1
-sc config "Winmgmt" start= auto >nul 2>&1
-sc config "WlanSvc" start= auto >nul 2>&1
-sc config "wlidsvc" start= manual >nul 2>&1
-sc config "wlpasvc" start= manual >nul 2>&1
+call :DexServiceEnsure "AudioEndpointBuilder" auto
+call :DexServiceEnsure "Audiosrv" auto
+call :DexServiceEnsure "BFE" auto
+call :DexServiceEnsure "BrokerInfrastructure" auto
+call :DexServiceEnsure "camsvc" auto
+call :DexServiceEnsure "CoreMessagingRegistrar" auto
+call :DexServiceEnsure "CryptSvc" auto
+call :DexServiceEnsure "DcomLaunch" auto
+call :DexServiceEnsure "DeviceAssociationService" auto
+call :DexServiceEnsure "Dhcp" auto
+call :DexServiceEnsure "DispBrokerDesktopSvc" auto
+call :DexServiceEnsure "Dnscache" auto
+call :DexServiceEnsure "EventLog" auto
+call :DexServiceEnsure "EventSystem" auto
+call :DexServiceEnsure "gpsvc" auto
+call :DexServiceEnsure "LanmanServer" auto
+call :DexServiceEnsure "mpssvc" auto
+call :DexServiceEnsure "netprofm" auto
+call :DexServiceEnsure "NlaSvc" auto
+call :DexServiceEnsure "nsi" auto
+call :DexServiceEnsure "PlugPlay" demand
+call :DexServiceEnsure "Power" auto
+call :DexServiceEnsure "ProfSvc" auto
+call :DexServiceEnsure "RpcEptMapper" auto
+call :DexServiceEnsure "RpcSs" auto
+call :DexServiceEnsure "SamSs" auto
+call :DexServiceEnsure "Schedule" auto
+call :DexServiceEnsure "SENS" auto
+call :DexServiceEnsure "StateRepository" auto
+call :DexServiceEnsure "SystemEventsBroker" auto
+call :DexServiceEnsure "TrustedInstaller" demand
+call :DexServiceEnsure "UserManager" auto
+call :DexServiceEnsure "Wcmsvc" auto
+call :DexServiceEnsure "Winmgmt" auto
+call :DexServiceEnsure "WlanSvc" auto
+call :DexServiceEnsure "wlidsvc" demand
+call :DexServiceEnsure "wlpasvc" demand
 
 echo %green%    -^> Critical services verified and protected%u%
 exit /b
@@ -5532,7 +5604,7 @@ exit /b
 
 :J
 rem Delayed expansion is already enabled globally.
-call :RequireExpertMode "Comprehensive app removal can affect Store, Xbox, WebView and recovery."
+call :RequireExpertMode "Comprehensive app removal can affect Store, Xbox, WebView and recovery." "NONE" DEBLOAT
 if errorlevel 1 goto TweaksMenu
 call :SetupConsole
 echo.
@@ -5894,6 +5966,8 @@ if "%REMOVE_ONEDRIVE%"=="true" (
 
 echo %c%[14/18] Removing Unnecessary Windows Features and Capabilities...%u%
 call :RemoveWindowsFeatures
+call :DexGuard DEBLOAT "Debloater settings and services" "LABEL:ApplyFinalOptimizations,DisableUnnecessaryServices"
+if errorlevel 1 goto TweaksMenu
 
 echo %c%[15/18] Removing Network Speed Test and Feedback Hub...%u%
 call :RemoveNetworkSpeedTestAndFeedback
@@ -6007,6 +6081,7 @@ echo %c%- All apps were properly deprovisioned to prevent reinstallation%u%
 echo %c%- System files were safely renamed ^(not deleted^) for recovery%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto TweaksMenu
 
@@ -6177,7 +6252,6 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Services\XblAuthManager" /v "Start" /t RE
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\XblGameSave" /v "Start" /t REG_DWORD /d "4" /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\XboxGipSvc" /v "Start" /t REG_DWORD /d "4" /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\XboxNetApiSvc" /v "Start" /t REG_DWORD /d "4" /f >nul 2>&1
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\LicenseManager" /v "Start" /t REG_DWORD /d "4" /f >nul 2>&1
 
 echo.
 echo %c%Protected Xbox/Game Bar files in System32 are preserved.%u%
@@ -6412,13 +6486,14 @@ call :DexRow 1 "Hardware Information" "Read-only inventory" NONE
 call :DexRow 2 "GPU Driver & Performance" "Telemetry, optional HAGS, cleanup" MOD
 call :DexRow 3 "Storage Acceleration" "TRIM, drive cache, defrag" MOD
 call :DexRow 4 "Memory (XMP/EXPO Check)" "Memory profile check" NONE
-call :DexRow 5 "Audio Optimization" "Lower audio latency" MOD
+call :DexRow 5 "Audio Center" "Power, effects, services, undo" MOD EXP
 call :DexRow 6 "USB Optimization" "Fewer USB suspend delays" MOD
 call :DexRow 7 "Monitor / Display Optimization" "Display latency and power" MOD
 call :DexRow 8 "Hardware Security Center" "BitLocker, Core Isolation, TPM" NONE
 call :DexRow 9 "Performance Check" "Read-only checks and tips" NONE
+call :DexRow D "Driver Center" "Versions, problems, official links" NONE
 echo.
-call :DexRiskLegend
+call :DexRiskLegend EXP
 call :DexFooter
 set "M="
 set /p M=" %grey%Choose an option%u% %c%%DEX_ARROW%%u% "
@@ -6431,6 +6506,7 @@ if "!M!"=="6" goto USBOptimization
 if "!M!"=="7" goto MonitorOptimization
 if "!M!"=="8" goto HardwareSecurityCenter
 if "!M!"=="9" goto PerformanceCheck
+if /I "!M!"=="D" goto DriverCenter
 if "!M!"=="0" goto menu
 if /I "!M!"=="H" goto menu
 if /I "!M!"=="C" goto GlobalSearch
@@ -6523,6 +6599,8 @@ echo.
 echo.
 call :DexChoice "YN" "Apply monitor / display optimizations"
 if errorlevel 2 goto HardwareMenu
+call :DexGuard DISPLAY "Monitor optimization" "LABEL:MonitorOptimization"
+if errorlevel 1 goto HardwareMenu
 
 echo.
 echo %red%%underline%OLED Warning:%u%
@@ -6620,178 +6698,204 @@ echo.
 echo %orange%A restart is recommended for all changes to take full effect.%u%
 echo.
 echo                                          %red%[ Press any key to go back ]%u%
+call :DexSeal
 call :DexWaitKey
 goto HardwareMenu
 
 :AudioOptimization
 call :SetupConsole
+call :DexHeader "Audio Center"
 echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|                           AUDIO OPTIMIZATION                                ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Audio optimization includes:%u%
-echo %c%  ^- Disable Windows volume auto-ducking%u%
-echo %c%  ^- Elevate AudioDG process to High CPU priority%u%
-echo %c%  ^- Disable multimedia scheduler lazy mode%u%
-echo %c%  ^- Set Windows sound scheme to None%u%
-echo %c%  ^- Disable GS Wavetable Synth overhead%u%
-echo %c%  ^- Optional: disable audio/video AI enhancements and DSP effects%u%
-echo.
-echo %orange%%underline%Audio Notice:%u%
-echo %c%These are safe registry and system-level tweaks only.%u%
-echo %c%A restart is recommended after applying for full effect.%u%
-echo.
-echo.
-call :DexChoice "YN" "Apply audio optimizations"
-if errorlevel 2 goto HardwareMenu
+call :DexTableHead "ITEM"
+call :DexRow 1 "Devices and drivers" "Audio hardware and core services" NONE
+call :DexRow 2 "Device never sleeps" "Fixes pops after silence" LOW
+call :DexRow 3 "Driver effects" "On or off for one device" MOD EXP
+call :DexRow 4 "Call volume" "Calls stop lowering other sounds" LOW
+call :DexRow 5 "Manufacturer services" "Realtek, Nahimic, Waves and others" MOD
+call :DexRow 6 "Remove old audio values" "From earlier Dex versions" LOW
+call :DexRiskLegend EXP
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto HardwareMenu
+if "!DEX_PICK!"=="0" goto HardwareMenu
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=AUDIO"
+    set "DEX_UNDO_BACK=AudioOptimization"
+    goto UndoCenter
+)
+if "!DEX_PICK!"=="1" (
+    call :DexShow audio-status
+    goto AudioOptimization
+)
+if "!DEX_PICK!"=="2" (
+    call :DexPlanOf audio-power
+    goto AudioOptimization
+)
+if "!DEX_PICK!"=="3" goto AudioEffects
+if "!DEX_PICK!"=="4" (
+    call :DexPlanOf audio-duck
+    goto AudioOptimization
+)
+if "!DEX_PICK!"=="5" goto AudioServices
+if "!DEX_PICK!"=="6" (
+    call :DexPlanOf audio-clean
+    goto AudioOptimization
+)
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto AudioOptimization
 
-echo.
-echo %orange%%underline%Microphone Quality Notice:%u%
-echo %c%Windows' audio enhancements also include microphone noise suppression used%u%
-echo %c%by Discord, Teams and Zoom. Disabling them can reduce your voice quality%u%
-echo %c%in calls, even though it removes some background processing overhead.%u%
-call :DexChoice "YN" "%c%Disable audio/video AI enhancements and DSP effects? (Y/N)%u%"
-if errorlevel 2 (set "AUDIO_DISABLE_FX=false") else (set "AUDIO_DISABLE_FX=true")
-
+:AudioEffects
 call :SetupConsole
+call :DexHeader "Audio driver effects"
 echo.
+call :DexEngine audio-ends
 echo.
-echo %c%+==============================================================================+
-echo ^|                           AUDIO OPTIMIZATION                                ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Applying audio optimizations...%u%
-echo.
-
-echo %white%[1/6]%u% Disabling Windows volume auto-ducking...
-reg add "HKCU\SOFTWARE\Microsoft\Multimedia\Audio" /v "UserDuckingPreference" /t REG_DWORD /d "3" /f >nul 2>&1
-if !errorlevel!==0 (echo %green%  [+] Done%u%) else (echo %orange%  [!] Failed%u%)
-
-echo %white%[2/6]%u% Elevating AudioDG process priority...
-reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\audiodg.exe\PerfOptions" /v "CpuPriorityClass" /t REG_DWORD /d "3" /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\audiodg.exe\PerfOptions" /v "IoPriority" /t REG_DWORD /d "3" /f >nul 2>&1
-if !errorlevel!==0 (echo %green%  [+] Done%u%) else (echo %orange%  [!] Failed%u%)
-
-echo %white%[3/6]%u% Disabling multimedia system lazy mode ^(lower audio latency^)...
-reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" /v "NoLazyMode" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" /v "AlwaysOn" /t REG_DWORD /d "1" /f >nul 2>&1
-if !errorlevel!==0 (echo %green%  [+] Done%u%) else (echo %orange%  [!] Failed%u%)
-
-echo %white%[4/6]%u% Setting Windows sound scheme to None...
-reg add "HKCU\AppEvents\Schemes" /ve /t REG_SZ /d ".None" /f >nul 2>&1
-if !errorlevel!==0 (echo %green%  [+] Done%u%) else (echo %orange%  [!] Failed%u%)
-
-echo %white%[5/6]%u% Disabling GS Wavetable Synth ^(unused MIDI overhead^)...
-powershell -NoProfile -NonInteractive -Command "Get-PnpDevice | Where-Object {$_.FriendlyName -like '*GS Wavetable*'} | Disable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue" >nul 2>&1 <nul
-echo %green%  [+] Done%u%
-
-echo %white%[6/6]%u% Audio/video AI enhancements and DSP effects...
-if "!AUDIO_DISABLE_FX!"=="true" (
-    powershell -NoProfile -NonInteractive -Command "$r='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render'; Get-ChildItem $r -ErrorAction SilentlyContinue | ForEach-Object { $fx=Join-Path $_.PSPath 'FxProperties'; if(-not(Test-Path $fx)){New-Item -Path $fx -Force | Out-Null}; Set-ItemProperty -Path $fx -Name '{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5' -Value 1 -Type DWord -Force -ErrorAction SilentlyContinue }" >nul 2>&1 <nul
-    reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio" /v "DisableAudioProcessing" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Audio" /v "DisableAudioProcessing" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio" /v "DisableAudioEnhancements" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Audio" /v "DisableAudioEnhancements" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio" /v "DisableLFX" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Audio" /v "DisableLFX" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio" /v "DisableGFX" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Audio" /v "DisableGFX" /t REG_DWORD /d "1" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\Microsoft\Speech_OneCore\AudioProcessing" /v "EnableEnhancedAudio" /t REG_DWORD /d "0" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\WOW6432Node\Microsoft\Speech_OneCore\AudioProcessing" /v "EnableEnhancedAudio" /t REG_DWORD /d "0" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\Microsoft\PolicyManager\default\Experience\AllowVideoFilters" /v "value" /t REG_DWORD /d "0" /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\Microsoft\PolicyManager\default\Camera\AllowCameraEffects" /v "value" /t REG_DWORD /d "0" /f >nul 2>&1
-    echo %orange%  [+] Disabled - remember this can affect mic noise suppression in calls%u%
-) else (
-    echo %c%  -^> Kept enabled ^(recommended if you use Discord/Teams/Zoom often^)%u%
-)
-
-echo.
-echo %c%+==============================================================================+
-echo ^|                      AUDIO OPTIMIZATION COMPLETE!                           ^|
-echo +==============================================================================+%u%
-echo.
-echo %green%Audio optimizations applied successfully!%u%
-echo.
-echo %c%Changes applied:%u%
-echo %c%  [+]%u% Volume auto-ducking disabled
-echo %c%  [+]%u% AudioDG elevated to High CPU + I/O priority
-echo %c%  [+]%u% Multimedia scheduler lazy mode disabled
-echo %c%  [+]%u% Windows sound scheme set to None
-echo %c%  [+]%u% GS Wavetable Synth disabled
-if "!AUDIO_DISABLE_FX!"=="true" (
-    echo %c%  [+]%u% Audio/video AI enhancements and DSP effects disabled
-) else (
-    echo %c%  [-]%u% Audio/video AI enhancements kept enabled ^(mic quality preserved^)
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Device number to switch"
+if not defined DEX_PICK goto AudioOptimization
+if "!DEX_PICK!"=="0" goto AudioOptimization
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=AUDIO"
+    set "DEX_UNDO_BACK=AudioEffects"
+    goto UndoCenter
 )
 echo.
-echo %orange%A restart is recommended for all changes to take full effect.%u%
+set "DEX_A1=!DEX_PICK!"
+call :DexEngine audio-fx
+call :DexRunPlan
+goto AudioEffects
+
+:AudioServices
+call :SetupConsole
+call :DexHeader "Manufacturer audio services"
 echo.
-echo                                          %red%[ Press any key to go back ]%u%
-call :DexWaitKey
-goto HardwareMenu
+call :DexEngine audio-svc
+echo.
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Service number to disable"
+if not defined DEX_PICK goto AudioOptimization
+if "!DEX_PICK!"=="0" goto AudioOptimization
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=SERVICES"
+    set "DEX_UNDO_BACK=AudioServices"
+    goto UndoCenter
+)
+echo.
+set "DEX_A1=!DEX_PICK!"
+set "DEX_A2=Disabled"
+call :DexEngine svc-plan
+call :DexRunPlan
+goto AudioServices
+
+:DriverCenter
+call :SetupConsole
+call :DexHeader "Driver Center"
+echo.
+call :DexEngine drv-summary
+echo.
+call :DexTableHead "LIST"
+call :DexRow 1 "Graphics" "Maker, version and date" NONE
+call :DexRow 2 "Network" "Maker, version and date" NONE
+call :DexRow 3 "Audio" "Maker, version and date" NONE
+call :DexRow 4 "USB, Bluetooth and input" "Maker, version and date" NONE
+call :DexRow 5 "Storage" "Maker, version and date" NONE
+call :DexRow 6 "All third-party drivers" "Everything not from Microsoft" NONE
+call :DexRow 7 "Export report" "JSON and CSV" NONE
+call :DexRow 8 "Official updates" "Windows Update and maker sites" NONE
+call :DexFooter 0HCX
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto HardwareMenu
+if "!DEX_PICK!"=="0" goto HardwareMenu
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if "!DEX_PICK!"=="1" (
+    call :DexShow drv-list gpu
+    goto DriverCenter
+)
+if "!DEX_PICK!"=="2" (
+    call :DexShow drv-list net
+    goto DriverCenter
+)
+if "!DEX_PICK!"=="3" (
+    call :DexShow drv-list audio
+    goto DriverCenter
+)
+if "!DEX_PICK!"=="4" (
+    call :DexShow drv-list usb
+    goto DriverCenter
+)
+if "!DEX_PICK!"=="5" (
+    call :DexShow drv-list storage
+    goto DriverCenter
+)
+if "!DEX_PICK!"=="6" (
+    call :DexShow drv-list third
+    goto DriverCenter
+)
+if "!DEX_PICK!"=="7" (
+    call :DexShow drv-export
+    goto DriverCenter
+)
+if "!DEX_PICK!"=="8" goto DriverSources
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto DriverCenter
+
+:DriverSources
+call :SetupConsole
+call :DexHeader "Official driver updates"
+echo.
+echo  %grey%Dex never downloads or installs a driver. These open the official page, and you%u%
+echo  %grey%decide what to install. Create a Restore Point first: Performance Toolkit, 4.%u%
+echo.
+call :DexTableHead "SOURCE"
+call :DexRow 1 "Windows Update" "Optional driver updates" NONE
+call :DexRow 2 "AMD" "www.amd.com" NONE
+call :DexRow 3 "NVIDIA" "www.nvidia.com" NONE
+call :DexRow 4 "Intel" "www.intel.com" NONE
+echo.
+echo  %grey%Laptops, audio and network: prefer the page of the PC or motherboard maker.%u%
+call :DexFooter 0HCX
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto DriverCenter
+if "!DEX_PICK!"=="0" goto DriverCenter
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if "!DEX_PICK!"=="1" (
+    start "" "ms-settings:windowsupdate-optionalupdates"
+    goto DriverSources
+)
+if "!DEX_PICK!"=="2" (
+    start "" "https://www.amd.com/en/support/download/drivers.html"
+    goto DriverSources
+)
+if "!DEX_PICK!"=="3" (
+    start "" "https://www.nvidia.com/Download/index.aspx"
+    goto DriverSources
+)
+if "!DEX_PICK!"=="4" (
+    start "" "https://www.intel.com/content/www/us/en/download-center/home.html"
+    goto DriverSources
+)
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto DriverSources
 
 :USBOptimization
 call :SetupConsole
+call :DexHeader "USB Optimization"
 echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|                           USB OPTIMIZATION                                  ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%USB optimization includes:%u%
-echo %c%  ^- Disable selective suspend, but only for input/audio/capture devices%u%
-echo %c%    ^(mouse, keyboard, controllers, headsets, webcams, capture cards^)%u%
-echo %c%  ^- Storage, printers and other USB devices keep their power saving%u%
-echo %c%    ^(no reason to stop a pendrive or external HDD from sleeping^)%u%
-echo.
-echo %orange%%underline%USB Notice:%u%
-echo %c%Only latency-sensitive peripherals are targeted, not every USB device.%u%
-echo %c%Reconnect the affected devices or restart after applying.%u%
-echo.
-echo.
-call :DexChoice "YN" "Apply USB optimizations"
-if errorlevel 2 goto HardwareMenu
-call :SetupConsole
-echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|                           USB OPTIMIZATION                                  ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Applying USB power management optimizations...%u%
-echo.
-
-echo %white%[1/2]%u% Disabling selective suspend on input/audio/capture devices...
-powershell -NoProfile -NonInteractive -Command "$vals=@('EnhancedPowerManagementEnabled','AllowIdleIrpInD3','EnableSelectiveSuspend','DeviceSelectiveSuspended','SelectiveSuspendEnabled','SelectiveSuspendOn','IdleInWorkingState','WaitWakeEnabled'); $classes='HIDClass','Mouse','Keyboard','AudioEndpoint','Camera','Media'; $touched=New-Object System.Collections.Generic.HashSet[string]; $count=0; Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.Class -in $classes -and $_.Status -eq 'OK' } | ForEach-Object { $parent=(Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue).Data; if ($parent -and $parent -like 'USB*' -and $touched.Add($parent)) { $p=\"HKLM:\SYSTEM\CurrentControlSet\Enum\$parent\Device Parameters\"; if (Test-Path $p) { foreach($v in $vals){ Set-ItemProperty -Path $p -Name $v -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue }; $count++ } } }; Write-Host ('COUNT|'+$count)" > "%temp%\dex_usb.txt" 2>nul <nul
-set "USB_TOUCHED=0"
-for /f "usebackq tokens=2 delims=|" %%C in ("%temp%\dex_usb.txt") do set "USB_TOUCHED=%%C"
-del "%temp%\dex_usb.txt" 2>nul
-echo %green%  [+] Selective suspend disabled on !USB_TOUCHED! input/audio/capture device^(s^)%u%
-
-echo %white%[2/2]%u% Disabling USB selective suspend in the active power plan...
-powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 >nul 2>&1
-powercfg /setdcvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 >nul 2>&1
-powercfg /setactive SCHEME_CURRENT >nul 2>&1
-if !errorlevel!==0 (echo %green%  [+] Done%u%) else (echo %orange%  [!] Failed%u%)
-
-echo.
-echo %c%+==============================================================================+
-echo ^|                       USB OPTIMIZATION COMPLETE!                            ^|
-echo +==============================================================================+%u%
-echo.
-echo %green%USB optimizations applied successfully!%u%
-echo.
-echo %c%Changes applied:%u%
-echo %c%  [+]%u% Selective suspend disabled only on input/audio/capture devices
-echo %c%  [+]%u% USB selective suspend disabled in the active power plan
-echo %c%  [+]%u% Storage and other USB devices kept their power saving
-echo.
-echo %orange%Reconnect the affected devices or restart for all changes to take effect.%u%
-echo.
-echo                                          %red%[ Press any key to go back ]%u%
-call :DexWaitKey
+echo  %grey%Storage, printers and other USB devices keep their power saving.%u%
+call :DexPlanOf usb-plan
 goto HardwareMenu
 
 :HardwareSecurityCenter
@@ -7095,6 +7199,8 @@ echo.
 echo %c%Enabling Windows Credential Guard...%u%
 echo.
 
+call :DexGuard SECURITY "Credential Guard" "LABEL:EnableCredentialGuard"
+if errorlevel 1 goto HardwareSecurityCenter
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "RequirePlatformSecurityFeatures" /t REG_DWORD /d 3 /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "EnableVirtualizationBasedSecurity" /t REG_DWORD /d 1 /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "Locked" /t REG_DWORD /d 0 /f >nul 2>&1
@@ -7107,6 +7213,7 @@ echo.
 echo %yellow%* A restart is required for Credential Guard to take effect.%u%
 echo.
 echo %c%Press any key to return to Hardware Security Center...%u%
+call :DexSeal
 call :DexWaitKey
 goto HardwareSecurityCenter
 
@@ -7120,6 +7227,8 @@ echo.
 echo %c%Configuring Windows Device Guard / Application Control...%u%
 echo.
 
+call :DexGuard SECURITY "Device Guard" "LABEL:ConfigureDeviceGuard"
+if errorlevel 1 goto HardwareSecurityCenter
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "EnableVirtualizationBasedSecurity" /t REG_DWORD /d 1 /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "RequirePlatformSecurityFeatures" /t REG_DWORD /d 3 /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity" /v "Enabled" /t REG_DWORD /d 1 /f >nul 2>&1
@@ -7135,6 +7244,7 @@ echo.
 echo %yellow%* A restart is required for Device Guard to take effect.%u%
 echo.
 echo %c%Press any key to return to Hardware Security Center...%u%
+call :DexSeal
 call :DexWaitKey
 goto HardwareSecurityCenter
 
@@ -7148,6 +7258,8 @@ echo.
 echo %c%Enabling Core Isolation Memory Integrity...%u%
 echo.
 
+call :DexGuard SECURITY "Core Isolation" "LABEL:EnableCoreIsolation"
+if errorlevel 1 goto HardwareSecurityCenter
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity" /v "Enabled" /t REG_DWORD /d 1 /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "EnableVirtualizationBasedSecurity" /t REG_DWORD /d 1 /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\KernelShadowStacks" /v "Enabled" /t REG_DWORD /d 1 /f >nul 2>&1
@@ -7164,6 +7276,7 @@ echo %yellow%* A restart is required for Core Isolation to take effect.%u%
 echo %yellow%* Some older drivers may be incompatible with Memory Integrity.%u%
 echo.
 echo %c%Press any key to return to Hardware Security Center...%u%
+call :DexSeal
 call :DexWaitKey
 goto HardwareSecurityCenter
 
@@ -7336,6 +7449,8 @@ echo %c%+ System Guard compatibility confirmed%u%
 
 echo.
 echo %c%[2/6] Enabling System Guard Secure Launch...%u%
+call :DexGuard SECURITY "System Guard" "LABEL:EnableSystemGuard"
+if errorlevel 1 goto HardwareSecurityCenter
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "EnableVirtualizationBasedSecurity" /t REG_DWORD /d 1 /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "RequirePlatformSecurityFeatures" /t REG_DWORD /d 3 /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "HypervisorEnforcedCodeIntegrity" /t REG_DWORD /d 1 /f >nul 2>&1
@@ -7389,6 +7504,7 @@ echo %yellow%* A restart is required for System Guard to fully activate.%u%
 echo %green%+ Your system is now protected against firmware-level attacks!%u%
 echo.
 echo %c%Press any key to return to Hardware Security Center...%u%
+call :DexSeal
 call :DexWaitKey
 del /q "%temp%\sg_compat.txt" 2>nul
 goto HardwareSecurityCenter
@@ -7418,6 +7534,8 @@ echo %c%+ Hardware virtualization detected%u%
 
 echo.
 echo %c%[2/8] Enabling Virtualization-Based Security...%u%
+call :DexGuard SECURITY "Memory integrity" "LABEL:EnableHVCI"
+if errorlevel 1 goto HardwareSecurityCenter
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "EnableVirtualizationBasedSecurity" /t REG_DWORD /d 1 /f >nul 2>&1
 reg add "HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard" /v "RequirePlatformSecurityFeatures" /t REG_DWORD /d 3 /f >nul 2>&1
 echo %c%+ VBS foundation configured%u%
@@ -7486,6 +7604,7 @@ echo.
 echo %green%+ Maximum kernel protection is now active!%u%
 echo.
 echo %c%Press any key to return to Hardware Security Center...%u%
+call :DexSeal
 call :DexWaitKey
 del /q "%temp%\hvci_compat.txt" 2>nul
 goto HardwareSecurityCenter
@@ -7510,6 +7629,8 @@ if "%sc_reader%"=="READER_NOT_FOUND" (
 
 echo.
 echo %c%[2/7] Enabling Smart Card Services...%u%
+call :DexGuard SECURITY "Smart card setup" "LABEL:ConfigureSmartCard"
+if errorlevel 1 goto HardwareSecurityCenter
 sc config "SCardSvr" start= auto >nul 2>&1
 sc start "SCardSvr" >nul 2>&1
 sc config "SCPolicySvc" start= auto >nul 2>&1
@@ -7643,7 +7764,8 @@ if "!sc_choice!"=="7" (
     certlm -store my -s | findstr "Subject"
     echo.
     echo %c%Press any key to continue...%u%
-    call :DexWaitKey
+    call :DexSeal
+call :DexWaitKey
     goto ConfigureSmartCard
 )
 
@@ -7712,6 +7834,8 @@ echo %yellow%* WARNING: This will modify system settings and require a restart.%
 echo.
 call :DexChoice "YN" "%c%Continue with automated setup? (Y/N)%u%"
 if errorlevel 2 goto HardwareSecurityCenter
+call :DexGuard SECURITY "Automated security setup" "LABEL:AutomatedSecuritySetup"
+if errorlevel 1 goto HardwareSecurityCenter
 
 echo.
 echo %c%[1/6] Configuring Virtualization-Based Security...%u%
@@ -7768,6 +7892,7 @@ if not errorlevel 2 shutdown /r /t 10 /c "Restarting to apply security configura
 
 echo.
 echo %c%Press any key to return to Hardware Security Center...%u%
+call :DexSeal
 call :DexWaitKey
 goto HardwareSecurityCenter
 
@@ -7835,6 +7960,12 @@ echo ^|                        GPU OPTIMIZATION IN PROGRESS                     
 echo +==============================================================================+%u%
 echo.
 
+call :DexGuard GPU "GPU driver and telemetry" "LABEL:GPUOptimizer+SVC:NvTelemetryContainer,AMD Crash Defender Service,GfExperienceService,NVIDIAAppService+TASKS:NvTm*,AMDLinkUpdate+REG:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|NVIDIA GeForce Experience+REG:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|NvBackend+REG:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|NVIDIA App+REG:HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|NVIDIA GeForce Experience+REG:HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|NvBackend+REG:HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|NVIDIA App"
+if errorlevel 1 (
+    set "GPU_JUMP=!GPU_RETURN!"
+    set "GPU_RETURN="
+    goto !GPU_JUMP!
+)
 echo %c%[1/5] Checking installed driver...%u%
 set "GPU_DRIVER_VERSION="
 for /f "delims=" %%i in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_VideoController -ErrorAction SilentlyContinue | Where-Object {$_.Name -eq [Environment]::GetEnvironmentVariable('GPU_NAME')} | Select-Object -ExpandProperty DriverVersion" 2^>nul ^<nul') do set "GPU_DRIVER_VERSION=%%i"
@@ -7931,6 +8062,7 @@ echo.
 if "!GPU_HAGS!"=="true" echo %orange%A restart is required for HAGS to take effect.%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 set "GPU_JUMP=!GPU_RETURN!"
 set "GPU_RETURN="
@@ -8005,6 +8137,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply storage acceleration optimizations? (Y/N)%u%"
 if errorlevel 2 goto HardwareMenu
+call :DexGuard STORAGE "Storage acceleration" "LABEL:StorageAcceleration"
+if errorlevel 1 goto HardwareMenu
 
 echo.
 echo %c%+==============================================================================+
@@ -8176,6 +8310,7 @@ echo %c%- Optimized caching for your storage type%u%
 echo %c%- Enhanced overall system responsiveness%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto HardwareMenu
 
@@ -9462,6 +9597,8 @@ echo %c%- Optimize Hyper-V settings for performance%u%
 echo.
 call :DexChoice "YN" "%c%Apply gaming feature optimization? (Y/N)%u%"
 if errorlevel 2 goto WindowsFeaturesManager
+call :DexGuard FEATURES "Gaming features" "LABEL:GamingFeatures+BCD"
+if errorlevel 1 goto WindowsFeaturesManager
 
 echo.
 echo %c%[1/8] Enabling Gaming Compatibility Features...%u%
@@ -9538,6 +9675,7 @@ dism /online /disable-feature /featurename:"MicrosoftWindowsPowerShellISE" /nore
 echo %c%- Disabling Telnet Client...%u%
 dism /online /disable-feature /featurename:"TelnetClient" /norestart >nul 2>&1
 echo %c%+ Optional features optimized%u%
+call :DexSeal
 goto FeaturesComplete
 
 :PerformanceFeatures
@@ -9560,6 +9698,8 @@ echo.
 echo %red%WARNING: This will significantly reduce Windows functionality!%u%
 call :DexChoice "YN" "%c%Apply extreme performance optimization? (Y/N)%u%"
 if errorlevel 2 goto WindowsFeaturesManager
+call :DexGuard FEATURES "Extreme feature removal" "LABEL:PerformanceFeatures+BCD"
+if errorlevel 1 goto WindowsFeaturesManager
 
 echo.
 echo %c%[1/10] Disabling Search and Indexing Features...%u%
@@ -9650,6 +9790,7 @@ dism /online /disable-feature /featurename:"TelnetClient" /norestart >nul 2>&1
 echo %c%- Disabling TFTP Client...%u%
 dism /online /disable-feature /featurename:"TFTP" /norestart >nul 2>&1
 echo %c%+ Final optimizations complete%u%
+call :DexSeal
 goto FeaturesComplete
 
 :PrivacyFeatures
@@ -9672,6 +9813,8 @@ echo %c%- Keep SmartScreen protection available%u%
 echo.
 call :DexChoice "YN" "%c%Apply privacy-focused feature optimization? (Y/N)%u%"
 if errorlevel 2 goto WindowsFeaturesManager
+call :DexGuard FEATURES "Privacy features" "LABEL:PrivacyFeatures"
+if errorlevel 1 goto WindowsFeaturesManager
 
 echo.
 echo %c%[1/6] Removing Tracking-Heavy Browser Components...%u%
@@ -9726,6 +9869,7 @@ echo %c%+ Privacy hardening complete%u%
 echo.
 echo %c%[7/7] Preserving Windows SmartScreen security components...%u%
 echo %c%+ SmartScreen executables were left unchanged%u%
+call :DexSeal
 goto FeaturesComplete
 
 :DeveloperFeatures
@@ -9748,6 +9892,8 @@ echo %c%- Enable Containers feature%u%
 echo.
 call :DexChoice "YN" "%c%Enable comprehensive developer features? (Y/N)%u%"
 if errorlevel 2 goto WindowsFeaturesManager
+call :DexGuard FEATURES "Developer features" "LABEL:DeveloperFeatures"
+if errorlevel 1 goto WindowsFeaturesManager
 
 echo.
 echo %c%[1/8] Enabling Core Development Platforms...%u%
@@ -9819,6 +9965,7 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /v "Allo
 echo %c%- Enabling Sideloading...%u%
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /v "AllowDevelopmentWithoutDevLicense" /t REG_DWORD /d "1" /f >nul 2>&1
 echo %c%+ Developer mode configured%u%
+call :DexSeal
 goto FeaturesComplete
 
 :ViewFeatures
@@ -9894,18 +10041,22 @@ echo %c%[2] Disable Hyper-V Platform%u%
 echo %c%[3] Check Hyper-V Status%u%
 echo.
 set /p choice="%c%Choose action >%u% "
+set "_dxfg="
+if "!choice!"=="1" set "_dxfg=1"
+if "!choice!"=="2" set "_dxfg=1"
+if defined _dxfg call :DexGuard FEATURES "Hyper-V" "LABEL:ManageHyperV+BCD"
+if defined _dxfg if errorlevel 1 goto CustomFeatures
 if "!choice!"=="1" (
     dism /online /enable-feature /featurename:"Microsoft-Hyper-V-All" /all /norestart
-    echo %c%+ Hyper-V enabled%u%
 )
 if "!choice!"=="2" (
     dism /online /disable-feature /featurename:"Microsoft-Hyper-V-All" /norestart
     bcdedit /set hypervisorlaunchtype off >nul 2>&1
-    echo %c%+ Hyper-V disabled%u%
 )
 if "!choice!"=="3" (
     dism /online /get-featureinfo /featurename:"Microsoft-Hyper-V-All"
 )
+if defined _dxfg call :DexSeal
 pause
 goto CustomFeatures
 
@@ -9925,22 +10076,23 @@ echo %c%[3] Enable Virtual Machine Platform%u%
 echo %c%[4] Disable Virtual Machine Platform%u%
 echo.
 set /p choice="%c%Choose action >%u% "
+set "_dxfg="
+for %%k in (1 2 3 4) do if "!choice!"=="%%k" set "_dxfg=1"
+if defined _dxfg call :DexGuard FEATURES "WSL" "LABEL:ManageWSL"
+if defined _dxfg if errorlevel 1 goto CustomFeatures
 if "!choice!"=="1" (
     dism /online /enable-feature /featurename:"Microsoft-Windows-Subsystem-Linux" /all /norestart
-    echo %c%+ WSL enabled%u%
 )
 if "!choice!"=="2" (
     dism /online /disable-feature /featurename:"Microsoft-Windows-Subsystem-Linux" /norestart
-    echo %c%+ WSL disabled%u%
 )
 if "!choice!"=="3" (
     dism /online /enable-feature /featurename:"VirtualMachinePlatform" /all /norestart
-    echo %c%+ Virtual Machine Platform enabled%u%
 )
 if "!choice!"=="4" (
     dism /online /disable-feature /featurename:"VirtualMachinePlatform" /norestart
-    echo %c%+ Virtual Machine Platform disabled%u%
 )
+if defined _dxfg call :DexSeal
 pause
 goto CustomFeatures
 
@@ -9991,18 +10143,25 @@ echo %c%[3] Check !featureLabel! status%u%
 echo %c%[0] Back%u%
 echo.
 set /p "featureChoice=%c%Choose action >%u% "
+set "_dxfg="
+if "!featureChoice!"=="1" set "_dxfg=1"
+if "!featureChoice!"=="2" set "_dxfg=1"
+if defined _dxfg call :DexGuard FEATURES "!featureLabel!" "FEAT:!featureName!"
+if defined _dxfg if errorlevel 1 (
+    endlocal
+    exit /b 1
+)
 if "!featureChoice!"=="1" (
     dism /online /enable-feature /featurename:"!featureName!" /all /norestart
-    echo %c%+ !featureLabel! enabled%u%
 )
 if "!featureChoice!"=="2" (
     dism /online /disable-feature /featurename:"!featureName!" /norestart
-    echo %c%+ !featureLabel! disabled%u%
 )
 if "!featureChoice!"=="3" (
     dism /online /get-featureinfo /featurename:"!featureName!"
 )
 echo.
+if defined _dxfg call :DexSeal
 pause
 endlocal
 exit /b
@@ -10088,6 +10247,8 @@ echo %c%- Optimize system responsiveness%u%
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive registry performance optimization? (Y/N)%u%"
 if errorlevel 2 goto WindowsMenu
+call :DexGuard REGISTRY "Registry performance" "LABEL:RegistryPerformance"
+if errorlevel 1 goto WindowsMenu
 
 echo.
 echo %c%[1/8] Disabling Windows Tips and Suggestions...%u%
@@ -10251,6 +10412,7 @@ echo.
 echo %red%Note: A system restart is recommended to fully apply all optimizations.%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto WindowsMenu
 
@@ -10426,6 +10588,8 @@ echo %c%- Remove Explorer bloat and animations%u%
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive Explorer optimization? (Y/N)%u%"
 if errorlevel 2 goto WindowsMenu
+call :DexGuard EXPLORER "Explorer optimization" "LABEL:ExplorerOptimizer"
+if errorlevel 1 goto WindowsMenu
 
 echo.
 echo %c%[1/8] Disabling Folder Thumbnails and Previews...%u%
@@ -10706,6 +10870,7 @@ echo %c%- Eliminated privacy tracking in file explorer%u%
 echo %c%- Reduced system resources usage%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto WindowsMenu
 
@@ -10741,13 +10906,14 @@ echo ^|                         GAMING OPTIMIZATION MODE                        
 echo +===============================================================================+%u%
 echo.
 echo %c%This will optimize Defender for gaming while maintaining security:%u%
-echo %c%- Add gaming-related exclusions%u%
 echo %c%- Reduce scan frequency during gaming hours%u%
 echo %c%- Disable notifications during fullscreen%u%
 echo %c%- Configure performance mode%u%
 echo.
 call :DexChoice "YN" "%c%Apply gaming optimization? (Y/N)%u%"
 if errorlevel 2 goto DefenderOptimizer
+call :DexGuard DEFENDER "Defender gaming optimization" "DEFENDER+LABEL:DefenderGaming"
+if errorlevel 1 goto DefenderOptimizer
 
 echo.
 echo %c%[1/4] Verifying Active Protection...%u%
@@ -10773,7 +10939,7 @@ echo %c%+ Scan schedules optimized%u%
 goto DefenderComplete
 
 :DefenderPerformance
-call :RequireExpertMode "This mode disables active malware protection."
+call :RequireExpertMode "This mode disables active malware protection." "DEFENDER+LABEL:DefenderPerformance" DEFENDER
 if errorlevel 1 goto DefenderOptimizer
 call :SetupConsole
 echo.
@@ -10785,7 +10951,6 @@ echo.
 echo %c%This will disable real-time protection and optimize for performance:%u%
 echo %c%- Disable real-time protection%u%
 echo %c%- Disable cloud protection%u%
-echo %c%- Configure system exclusions%u%
 echo %c%- Minimize background scanning%u%
 echo.
 echo %red%WARNING: This reduces system security significantly!%u%
@@ -10806,9 +10971,10 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows Defender\Spynet" /v "SubmitSamplesConse
 echo %c%+ Cloud protection disabled%u%
 
 echo.
-echo %c%[3/5] Adding System Exclusions...%u%
-powershell -NoProfile -NonInteractive -Command "Add-MpPreference -ExclusionPath 'C:\Windows\Temp','C:\Windows\Prefetch','C:\Windows\SoftwareDistribution','%TEMP%' -ExclusionProcess 'svchost.exe'" >nul 2>&1 <nul
-echo %c%+ System exclusions added%u%
+echo %c%[3/5] System Exclusions...%u%
+rem Excluding svchost.exe and the Temp folders hides malware from every scan and
+rem gives no measurable speed once real-time protection is already off.
+echo %c%+ Skipped: excluding svchost.exe and Temp only helps malware%u%
 
 echo.
 echo %c%[4/5] Disabling Background Scanning...%u%
@@ -10835,6 +11001,7 @@ pause
 goto DefenderOptimizer
 
 :DefenderComplete
+call :DexSeal
 echo.
 echo %c%+===============================================================================+
 echo ^|                     WINDOWS DEFENDER OPTIMIZATION COMPLETED                  ^|
@@ -10842,7 +11009,6 @@ echo +==========================================================================
 echo.
 if "!choice!"=="1" (
     echo %c%Gaming Optimization Applied:%u%
-    echo %c%- Gaming platform exclusions added%u%
     echo %c%- Performance optimized for gaming%u%
     echo %c%- Notifications disabled during gaming%u%
     echo %c%- Security maintained%u%
@@ -10851,7 +11017,7 @@ if "!choice!"=="2" (
     echo %c%Performance Optimization Applied:%u%
     echo %c%- Real-time protection disabled%u%
     echo %c%- Cloud protection disabled%u%
-    echo %c%- System exclusions added%u%
+    echo %c%- No system exclusion added%u%
     echo %c%- Background scanning minimized%u%
     echo %red%- SECURITY SIGNIFICANTLY REDUCED%u%
 )
@@ -10870,7 +11036,7 @@ call :DexWaitKey
 goto WindowsMenu
 
 :SearchIndexOptimizer
-call :RequireExpertMode "Disabling Windows Search removes Start menu and file-search capabilities."
+call :RequireExpertMode "Disabling Windows Search removes Start menu and file-search capabilities." "LABEL:SearchIndexOptimizer" SEARCH
 if errorlevel 1 goto WindowsMenu
 call :SetupConsole
 echo.
@@ -10957,6 +11123,7 @@ reg add "HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Search" /v "AllowSearchT
 if exist "%LOCALAPPDATA%\Microsoft\Windows\History" rmdir /s /q "%LOCALAPPDATA%\Microsoft\Windows\History" >nul 2>&1
 if exist "%LOCALAPPDATA%\Microsoft\Windows\Caches" rmdir /s /q "%LOCALAPPDATA%\Microsoft\Windows\Caches" >nul 2>&1
 echo %c%+ Search history and cache cleared%u%
+call :DexSeal
 
 echo.
 echo %c%+===============================================================================+
@@ -10998,6 +11165,7 @@ call :DexRow 4 "Location & Sensor Privacy" "Location, maps, sensors" MOD
 call :DexRow 5 "App Permissions" "Camera, mic, background access" MOD
 call :DexRow 6 "Advertising & Style" "Ad ID and suggestions off" LOW
 call :DexRow 7 "Privacy Data Cleanup" "Clears caches and traces (expert)" HIGH
+call :DexRow 8 "DNS and Hosts Protection" "Servers and blocked domains, undo" MOD
 echo.
 call :DexRiskLegend
 call :DexFooter
@@ -11010,6 +11178,7 @@ if "!M!"=="4" goto LocationPrivacy
 if "!M!"=="5" goto AppPermissions
 if "!M!"=="6" goto AdvertisingPrivacy
 if "!M!"=="7" goto PrivacyDataCleanup
+if "!M!"=="8" goto DnsHosts
 if "!M!"=="0" goto menu
 if /I "!M!"=="H" goto menu
 if /I "!M!"=="C" goto GlobalSearch
@@ -11019,7 +11188,7 @@ set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
 goto PrivacyMenu
 
 :PrivacyDataCleanup
-call :RequireExpertMode "Forensic cleanup permanently removes history and diagnostic evidence."
+call :RequireExpertMode "Forensic cleanup permanently removes history and diagnostic evidence." "NONE" PRIVACY
 if errorlevel 1 goto PrivacyMenu
 call :SetupConsole
 echo.
@@ -11319,6 +11488,150 @@ echo %c%========================== PRESS ANY KEY TO CONTINUE ===================
 call :DexWaitKey
 goto PrivacyMenu
 
+:DnsHosts
+call :SetupConsole
+call :DexHeader "DNS and Hosts Protection"
+echo.
+call :DexTableHead "AREA"
+call :DexRow 1 "DNS servers" "Per adapter, five choices, undo" LOW
+call :DexRow 2 "Hosts file" "Block domains you type, undo" MOD
+call :DexRiskLegend
+call :DexFooter 0HCX
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto PrivacyMenu
+if "!DEX_PICK!"=="0" goto PrivacyMenu
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if "!DEX_PICK!"=="1" goto DnsCenter
+if "!DEX_PICK!"=="2" goto HostsCenter
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto DnsHosts
+
+:DnsCenter
+call :SetupConsole
+call :DexHeader "DNS servers"
+echo.
+call :DexEngine dns-list
+echo.
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Adapter number"
+if not defined DEX_PICK goto DnsHosts
+if "!DEX_PICK!"=="0" goto DnsHosts
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=DNS"
+    set "DEX_UNDO_BACK=DnsCenter"
+    goto UndoCenter
+)
+set "DEX_A1=!DEX_PICK!"
+call :DexEngine net-use
+if "!DEX_ERC!"=="0" goto DnsProfiles
+pause
+goto DnsCenter
+
+:DnsProfiles
+call :SetupConsole
+call :DexHeader "DNS servers"
+echo.
+call :DexTableHead "SERVERS"
+call :DexRow 1 "Cloudflare" "No filter" LOW
+call :DexRow 2 "Google" "No filter" LOW
+call :DexRow 3 "Quad9" "Blocks known malware sites" LOW
+call :DexRow 4 "AdGuard" "Blocks ads and trackers" LOW
+call :DexRow 5 "Your own servers" "Type one or two addresses" LOW
+call :DexRow 6 "Automatic" "From the router or provider" LOW
+call :DexRiskLegend
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto DnsCenter
+if "!DEX_PICK!"=="0" goto DnsCenter
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=DNS"
+    set "DEX_UNDO_BACK=DnsProfiles"
+    goto UndoCenter
+)
+if "!DEX_PICK!"=="1" (
+    call :DexPlanOf dns-plan 1
+    goto DnsCenter
+)
+if "!DEX_PICK!"=="2" (
+    call :DexPlanOf dns-plan 2
+    goto DnsCenter
+)
+if "!DEX_PICK!"=="3" (
+    call :DexPlanOf dns-plan 3
+    goto DnsCenter
+)
+if "!DEX_PICK!"=="4" (
+    call :DexPlanOf dns-plan 4
+    goto DnsCenter
+)
+if "!DEX_PICK!"=="5" goto DnsCustom
+if "!DEX_PICK!"=="6" (
+    call :DexPlanOf dns-plan auto
+    goto DnsCenter
+)
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto DnsProfiles
+
+:DnsCustom
+echo.
+call :DexAsk "Addresses, separated by a comma"
+if not defined DEX_PICK goto DnsProfiles
+echo.
+set "DEX_A1=custom"
+set "DEX_A2=!DEX_PICK!"
+call :DexEngine dns-plan
+call :DexRunPlan
+goto DnsCenter
+
+:HostsCenter
+call :SetupConsole
+call :DexHeader "Hosts file"
+echo.
+call :DexEngine hosts-show
+echo.
+call :DexFooter 0HCX A "Block a domain" R "Remove every Dex entry" U "Undo a change"
+call :DexAsk "Number to unblock, or a letter"
+if not defined DEX_PICK goto DnsHosts
+if "!DEX_PICK!"=="0" goto DnsHosts
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=HOSTS"
+    set "DEX_UNDO_BACK=HostsCenter"
+    goto UndoCenter
+)
+if /I "!DEX_PICK!"=="A" goto HostsAdd
+if /I "!DEX_PICK!"=="R" (
+    call :DexPlanOf hosts-plan clear
+    goto HostsCenter
+)
+echo.
+set "DEX_A1=remove"
+set "DEX_A2=!DEX_PICK!"
+call :DexEngine hosts-plan
+call :DexRunPlan
+goto HostsCenter
+
+:HostsAdd
+echo.
+call :DexAsk "Domain to block, such as ads.example.com"
+if not defined DEX_PICK goto HostsCenter
+echo.
+set "DEX_A1=add"
+set "DEX_A2=!DEX_PICK!"
+call :DexEngine hosts-plan
+call :DexRunPlan
+goto HostsCenter
+
 :TelemetryBlocker
 call :SetupConsole
 echo.
@@ -11342,6 +11655,8 @@ echo %c%- Harden system: SvcHost threshold, WPBT and driver co-installers%u%
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive telemetry blocking? (Y/N)%u%"
 if errorlevel 2 goto PrivacyMenu
+call :DexGuard PRIVACY "Telemetry blocking" "LABEL:TelemetryBlocker"
+if errorlevel 1 goto PrivacyMenu
 
 echo.
 echo %c%[1/11] Disabling Windows Error Reporting...%u%
@@ -11465,6 +11780,7 @@ echo %c%- Improved system performance%u%
 echo %c%- Vendor boot-time execution and driver bundleware blocked%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto PrivacyMenu
 
@@ -11488,6 +11804,8 @@ echo %c%- Stop Windows Search indexing service%u%
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive Cortana and search privacy? (Y/N)%u%"
 if errorlevel 2 goto PrivacyMenu
+call :DexGuard PRIVACY "Cortana and search privacy" "LABEL:CortanaPrivacy"
+if errorlevel 1 goto PrivacyMenu
 
 echo.
 echo %c%[1/6] Completely Disabling Cortana...%u%
@@ -11570,6 +11888,7 @@ echo %c%- No location data used for search%u%
 echo %c%- Enhanced local search privacy%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto PrivacyMenu
 
@@ -11592,6 +11911,8 @@ echo %c%- Block cloud-based password storage%u%
 echo.
 call :DexChoice "YN" "%c%Apply Microsoft Account and cloud sync privacy? (Y/N)%u%"
 if errorlevel 2 goto PrivacyMenu
+call :DexGuard PRIVACY "Account and sync privacy" "LABEL:AccountPrivacy"
+if errorlevel 1 goto PrivacyMenu
 
 echo.
 echo %c%[1/7] Disabling OneDrive Integration...%u%
@@ -11680,6 +12001,7 @@ echo %c%- No cross-device activity tracking%u%
 echo %c%- Enhanced local account privacy%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto PrivacyMenu
 
@@ -11702,6 +12024,8 @@ echo %c%- Block geolocation in web browsers%u%
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive location and sensor privacy? (Y/N)%u%"
 if errorlevel 2 goto PrivacyMenu
+call :DexGuard PRIVACY "Location privacy" "LABEL:LocationPrivacy"
+if errorlevel 1 goto PrivacyMenu
 
 echo.
 echo %c%[1/7] Disabling Location Services System-wide...%u%
@@ -11788,6 +12112,7 @@ echo %c%- Network location services disabled%u%
 echo %c%- Complete location privacy achieved%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto PrivacyMenu
 
@@ -11810,6 +12135,8 @@ echo %c%- Block automatic app updates and installations%u%
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive app permissions and background restrictions? (Y/N)%u%"
 if errorlevel 2 goto PrivacyMenu
+call :DexGuard PRIVACY "App permissions" "LABEL:AppPermissions"
+if errorlevel 1 goto PrivacyMenu
 
 echo.
 echo %c%[1/8] Disabling Background Apps Globally...%u%
@@ -11930,6 +12257,7 @@ echo %c%- Reduced battery and performance impact%u%
 echo %c%- Enhanced overall system privacy%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto PrivacyMenu
 
@@ -11952,6 +12280,8 @@ echo %c%- Remove Windows tips and promotional content%u%
 echo.
 call :DexChoice "YN" "%c%Apply comprehensive advertising and personalization blocking? (Y/N)%u%"
 if errorlevel 2 goto PrivacyMenu
+call :DexGuard PRIVACY "Advertising privacy" "LABEL:AdvertisingPrivacy"
+if errorlevel 1 goto PrivacyMenu
 
 echo.
 echo %c%[1/7] Disabling Advertising ID and Tracking...%u%
@@ -12051,6 +12381,7 @@ echo %c%- Enhanced browsing privacy%u%
 echo %c%- Reduced data collection and profiling%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto PrivacyMenu
 
@@ -12063,14 +12394,15 @@ call :DexTableHead
 call :DexRow 1 "Dex Toolbox" "Install apps via Chocolatey" NONE
 call :DexRow 2 "Game Boosters" "Per-game tweaks" NONE
 call :DexRow 3 "Scheduled Tasks" "Disables background tasks" HIGH
-call :DexRow 4 "Interrupt & Scheduling Lab" "MSI mode and CPU affinity" HIGH
+call :DexRow 4 "Interrupt & Scheduling Lab" "One device at a time, undo" HIGH EXP
 call :DexRow 5 "Program Debloat" "Startup and cache of common apps" MOD
 call :DexRow 6 "DirectX Optimization" "Rendering and graphics latency" MOD
 call :DexRow 7 "OBS Optimizer" "Encoder and quality settings" NONE
 call :DexRow 8 "Capture Priority Tool" "Game and capture priority" MOD
-call :DexRow P "Performance Toolkit" "Startup apps, temps, maintenance" NONE
+call :DexRow 9 "DPC and Latency Center" "Measure, compare, export" NONE
+call :DexRow P "Performance Toolkit" "Startup, temps, maintenance" NONE
 echo.
-call :DexRiskLegend
+call :DexRiskLegend EXP
 call :DexFooter
 set "M="
 set /p M=" %grey%Choose an option%u% %c%%DEX_ARROW%%u% "
@@ -12082,6 +12414,7 @@ if "!M!"=="5" goto ProgramDebloat
 if "!M!"=="6" goto DirectXOptimization
 if "!M!"=="7" goto OBSOptimizer
 if "!M!"=="8" goto CapturePriorityTool
+if "!M!"=="9" goto LatencyCenter
 if /I "!M!"=="P" goto PerformanceToolkit
 if "!M!"=="0" goto menu
 if /I "!M!"=="H" goto menu
@@ -12096,7 +12429,7 @@ call :SetupConsole
 call :DexHeader "Performance Toolkit"
 echo.
 call :DexTableHead "TOOL"
-call :DexRow 1 "Startup App Manager" "View and disable auto-start apps" LOW
+call :DexRow 1 "Startup Manager" "Switch programs on or off, undo" LOW
 call :DexRow 2 "Temperature Snapshot" "Best-effort CPU/GPU sensor reading" NONE
 call :DexRow 3 "Scheduled Auto-Maintenance" "Weekly unattended check, cleanup" MOD
 call :DexRow 4 "Driver Restore Point" "Checkpoint before driver changes" NONE
@@ -12118,41 +12451,32 @@ goto PerformanceToolkit
 
 :StartupManager
 call :SetupConsole
+call :DexHeader "Startup Manager"
 echo.
-echo %c%STARTUP APP MANAGER%u%
+call :DexEngine start-list
 echo.
-echo %c%Programs currently set to auto-start with Windows:%u%
-echo.
-set "DEX_STARTUP_LIST=%temp%\dex_startup_list.txt"
-del /f /q "%DEX_STARTUP_LIST%" >nul 2>&1
-powershell -NoProfile -NonInteractive -Command "$i=0; Get-CimInstance Win32_StartupCommand -ErrorAction SilentlyContinue | Select-Object Name,Location,User,Command | ForEach-Object { $i++; ('{0}|{1}|{2}|{3}' -f $i,$_.Name,$_.Location,$_.Command) } | Set-Content -Encoding UTF8 -LiteralPath '%DEX_STARTUP_LIST%'" >nul 2>&1 <nul
-if not exist "%DEX_STARTUP_LIST%" (
-    echo No startup entries were found or they could not be read.
-    pause
-    goto PerformanceToolkit
+echo  %grey%Nothing is deleted: Dex uses the same on/off record as Task Manager.%u%
+call :DexFooter 0HCX L "Change history" U "Undo a change"
+call :DexAsk "Number to switch on or off"
+if not defined DEX_PICK goto PerformanceToolkit
+if "!DEX_PICK!"=="0" goto PerformanceToolkit
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=STARTUP"
+    set "DEX_UNDO_BACK=StartupManager"
+    goto UndoCenter
 )
-set /a DEX_STARTUP_COUNT=0
-for /f "usebackq tokens=1,2,3 delims=|" %%a in ("%DEX_STARTUP_LIST%") do (
-    set /a DEX_STARTUP_COUNT+=1
-    echo   [%%a] %%b  ^(%%c^)
-)
-if !DEX_STARTUP_COUNT! EQU 0 (
-    echo No startup entries were found.
-    pause
-    goto PerformanceToolkit
+if /I "!DEX_PICK!"=="L" (
+    call :DexShow history STARTUP
+    goto StartupManager
 )
 echo.
-echo %c%This list is read-only reporting via WMI. Registry Run keys and the Startup%u%
-echo %c%folder can only be edited safely per-entry; use Task Manager's Startup tab%u%
-echo %c%or "shell:startup" to remove shortcuts, and the Run keys shown above with%u%
-echo %c%regedit if you understand what each entry does.%u%
-echo.
-echo %c%Open the Startup folder now? [Y/N]%u%
-call :DexChoice "YN" "" "/N"
-if errorlevel 2 goto PerformanceToolkit
-explorer.exe "shell:startup"
-pause
-goto PerformanceToolkit
+set "DEX_A1=!DEX_PICK!"
+call :DexEngine start-plan
+call :DexRunPlan
+goto StartupManager
 
 :TempSnapshot
 call :SetupConsole
@@ -12219,53 +12543,18 @@ goto PerformanceToolkit
 
 :CapturePriorityTool
 call :SetupConsole
+call :DexHeader "Capture Priority Tool"
 echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|                        CAPTURE PRIORITY TOOL                                 ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Works with ANY capture/streaming app - OBS, Tikinfinity, Streamlabs, etc.%u%
-echo %c%Pick the app's .exe and this will apply:%u%
-echo %c%- CPU priority: Above Normal for that process ^(Image File Execution Options^)%u%
-echo %c%- Hardware-Accelerated GPU Scheduling ^(HAGS^): enabled system-wide%u%
-echo %c%- Xbox Game Bar / Game DVR capture overhead: disabled system-wide%u%
-echo.
-echo %c%Running this again on the same app UNDOES its priority boost.%u%
-echo %c%HAGS and Game DVR are shared system settings, so they are not reverted per app.%u%
-echo.
-echo Please select the capture/streaming app executable:
-for /f "delims=" %%p in ('powershell -NoProfile -NonInteractive -Command "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Executable Files (*.exe)|*.exe'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){ Write-Output $d.FileName }" ^<nul') do set "file=%%p"
-if "%file%"=="" (
-    echo No file was selected.
+echo  %grey%For OBS, Streamlabs, TikTok Live Studio or any other capture program.%u%
+call :DexPickExe
+if not defined DEX_PICK goto AdvancedMenu
+set "DEX_A1=!DEX_PICK!"
+call :DexEngine game-custom
+if not "!DEX_ERC!"=="0" (
     pause
     goto AdvancedMenu
 )
-cls
-
-for %%F in ("%file%") do (
-    reg query "HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\%%~nxF\PerfOptions" /v "CpuPriorityClass" >nul 2>&1 && (
-        reg delete "HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\%%~nxF\PerfOptions" /v "CpuPriorityClass" /f >nul 2>&1
-        echo Undid CPU priority boost for %%~nxF
-    ) || (
-        reg add "HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\%%~nxF\PerfOptions" /v "CpuPriorityClass" /t REG_DWORD /d "6" /f >nul 2>&1
-        echo Applied Above Normal CPU priority for %%~nxF
-    )
-)
-reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v "HwSchMode" /t REG_DWORD /d 2 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_Enabled" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_FSEBehavior" /t REG_DWORD /d 2 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_FSEBehaviorMode" /t REG_DWORD /d 2 /f >nul 2>&1
-reg add "HKCU\Software\Microsoft\GameBar" /v "AutoGameModeEnabled" /t REG_DWORD /d 1 /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\GameDVR" /v "AllowGameDVR" /t REG_DWORD /d 0 /f >nul 2>&1
-call :LogEvent "OK" "Capture Priority Tool applied to %file%"
-
-echo.
-echo.
-echo.                                         %c%=======================================================
-echo.                                           %c%  Operation Completed, Press any key to continue%u%
-echo.                                         %c%=======================================================%u%
-call :DexWaitKey
+call :DexPlanOf game-plan capture
 goto AdvancedMenu
 
 :DirectXOptimization
@@ -12284,29 +12573,31 @@ echo %c%- Apply to both 64-bit and 32-bit subsystems%u%
 echo.
 call :DexChoice "YN" "%c%Apply DirectX optimizations? (Y/N)%u%"
 if errorlevel 2 goto AdvancedMenu
+call :DexGuard GPU "DirectX optimization" "LABEL:DirectXOptimization"
+if errorlevel 1 goto AdvancedMenu
 
 echo.
-echo %c%[1/3] Optimizing Direct3D settings...%u%
-reg add "HKCU\SOFTWARE\Microsoft\Direct3D" /v "FlipNoVsync" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKCU\SOFTWARE\Microsoft\Direct3D" /v "UseNonLocalVidMem" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Microsoft\Direct3D" /v "FlipNoVsync" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Microsoft\Direct3D" /v "UseNonLocalVidMem" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKCU\SOFTWARE\Wow6432Node\Microsoft\Direct3D" /v "FlipNoVsync" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKCU\SOFTWARE\Wow6432Node\Microsoft\Direct3D" /v "UseNonLocalVidMem" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Wow6432Node\Microsoft\Direct3D" /v "FlipNoVsync" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Wow6432Node\Microsoft\Direct3D" /v "UseNonLocalVidMem" /t REG_DWORD /d "1" /f >nul 2>&1
+echo %c%[1/3] Removing Direct3D values that Windows ignores...%u%
+reg delete "HKCU\SOFTWARE\Microsoft\Direct3D" /v "FlipNoVsync" /f >nul 2>&1
+reg delete "HKCU\SOFTWARE\Microsoft\Direct3D" /v "UseNonLocalVidMem" /f >nul 2>&1
+reg delete "HKLM\SOFTWARE\Microsoft\Direct3D" /v "FlipNoVsync" /f >nul 2>&1
+reg delete "HKLM\SOFTWARE\Microsoft\Direct3D" /v "UseNonLocalVidMem" /f >nul 2>&1
+reg delete "HKCU\SOFTWARE\Wow6432Node\Microsoft\Direct3D" /v "FlipNoVsync" /f >nul 2>&1
+reg delete "HKCU\SOFTWARE\Wow6432Node\Microsoft\Direct3D" /v "UseNonLocalVidMem" /f >nul 2>&1
+reg delete "HKLM\SOFTWARE\Wow6432Node\Microsoft\Direct3D" /v "FlipNoVsync" /f >nul 2>&1
+reg delete "HKLM\SOFTWARE\Wow6432Node\Microsoft\Direct3D" /v "UseNonLocalVidMem" /f >nul 2>&1
 echo %c%+ Direct3D settings applied%u%
 
 echo.
-echo %c%[2/3] Optimizing DirectDraw settings...%u%
-reg add "HKCU\SOFTWARE\Microsoft\DirectDraw" /v "UseNonLocalVidMem" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKCU\SOFTWARE\Microsoft\DirectDraw" /v "DisableAGPSupport" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Microsoft\DirectDraw" /v "UseNonLocalVidMem" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Microsoft\DirectDraw" /v "DisableAGPSupport" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "HKCU\SOFTWARE\Wow6432Node\Microsoft\DirectDraw" /v "UseNonLocalVidMem" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKCU\SOFTWARE\Wow6432Node\Microsoft\DirectDraw" /v "DisableAGPSupport" /t REG_DWORD /d "0" /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Wow6432Node\Microsoft\DirectDraw" /v "UseNonLocalVidMem" /t REG_DWORD /d "1" /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Wow6432Node\Microsoft\DirectDraw" /v "DisableAGPSupport" /t REG_DWORD /d "0" /f >nul 2>&1
+echo %c%[2/3] Removing DirectDraw values that Windows ignores...%u%
+reg delete "HKCU\SOFTWARE\Microsoft\DirectDraw" /v "UseNonLocalVidMem" /f >nul 2>&1
+reg delete "HKCU\SOFTWARE\Microsoft\DirectDraw" /v "DisableAGPSupport" /f >nul 2>&1
+reg delete "HKLM\SOFTWARE\Microsoft\DirectDraw" /v "UseNonLocalVidMem" /f >nul 2>&1
+reg delete "HKLM\SOFTWARE\Microsoft\DirectDraw" /v "DisableAGPSupport" /f >nul 2>&1
+reg delete "HKCU\SOFTWARE\Wow6432Node\Microsoft\DirectDraw" /v "UseNonLocalVidMem" /f >nul 2>&1
+reg delete "HKCU\SOFTWARE\Wow6432Node\Microsoft\DirectDraw" /v "DisableAGPSupport" /f >nul 2>&1
+reg delete "HKLM\SOFTWARE\Wow6432Node\Microsoft\DirectDraw" /v "UseNonLocalVidMem" /f >nul 2>&1
+reg delete "HKLM\SOFTWARE\Wow6432Node\Microsoft\DirectDraw" /v "DisableAGPSupport" /f >nul 2>&1
 echo %c%+ DirectDraw settings applied%u%
 
 echo.
@@ -12326,6 +12617,7 @@ echo %c%- DirectDraw local memory and AGP enabled ^(64-bit + 32-bit^)%u%
 echo %c%- Fullscreen Optimizations ^(FSO^) disabled for exclusive fullscreen%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto AdvancedMenu
 
@@ -12396,6 +12688,8 @@ if not defined OBS_PRESET (
 )
 
 echo.
+call :DexGuard OBS "OBS optimizer" "FILE:%APPDATA%\obs-studio\basic\profiles\*\basic.ini+LABEL:OBSOptimizer"
+if errorlevel 1 goto AdvancedMenu
 echo %c%[1/2] Updating OBS profile settings...%u%
 (
     echo $profilesPath = '%OBSProfilePath%'
@@ -12443,6 +12737,7 @@ echo.
 echo %c%Restart OBS Studio for profile changes to take effect.%u%
 echo.
 echo %c%========================== PRESS ANY KEY TO CONTINUE ==========================%u%
+call :DexSeal
 call :DexWaitKey
 goto AdvancedMenu
 
@@ -12490,6 +12785,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply Chrome debloat? (Y/N)%u%"
 if errorlevel 2 goto ProgramDebloat
+call :DexGuard DEBLOAT "Chrome debloat" "LABEL:debloatchrome"
+if errorlevel 1 goto ProgramDebloat
 
 rem Browser update services are intentionally preserved to keep security fixes flowing.
 
@@ -12501,6 +12798,7 @@ echo.
 echo.                                         %c%=======================================================
 echo.                                           %c%  Operation Completed, Press any key to continue%u%
 echo.                                         %c%=======================================================%u%
+call :DexSeal
 call :DexWaitKey
 goto ProgramDebloat
 
@@ -12522,6 +12820,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply Firefox debloat? (Y/N)%u%"
 if errorlevel 2 goto ProgramDebloat
+call :DexGuard DEBLOAT "Firefox debloat" "LABEL:debloatfirefox"
+if errorlevel 1 goto ProgramDebloat
 
 del "C:\Program Files\Mozilla Firefox\crashreporter.exe" /f /q >nul 2>&1
 del "C:\Program Files\Mozilla Firefox\crashreporter.ini" /f /q >nul 2>&1
@@ -12549,6 +12849,7 @@ echo.
 echo.                                         %c%=======================================================
 echo.                                           %c%  Operation Completed, Press any key to continue%u%
 echo.                                         %c%=======================================================%u%
+call :DexSeal
 call :DexWaitKey
 goto ProgramDebloat
 
@@ -12576,6 +12877,8 @@ if /i not "!DEX_OS_LOCALE:~0,2!"=="en" (
 echo.
 call :DexChoice "YN" "%c%Apply Spotify debloat? (Y/N)%u%"
 if errorlevel 2 goto ProgramDebloat
+call :DexGuard DEBLOAT "Spotify debloat" "LABEL:debloatspotify"
+if errorlevel 1 goto ProgramDebloat
 
 cd /d "%APPDATA%\Spotify" >NUL 2>&1
 copy "%APPDATA%\Spotify\locales\en-US.pak" "%APPDATA%\Spotify" >NUL 2>&1
@@ -12681,6 +12984,7 @@ echo.
 echo.                                         %c%=======================================================
 echo.                                           %c%  Operation Completed, Press any key to continue%u%
 echo.                                         %c%=======================================================%u%
+call :DexSeal
 call :DexWaitKey
 goto ProgramDebloat
 
@@ -12700,6 +13004,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply Steam debloat? (Y/N)%u%"
 if errorlevel 2 goto ProgramDebloat
+call :DexGuard DEBLOAT "Steam debloat" "LABEL:debloatsteam"
+if errorlevel 1 goto ProgramDebloat
 
 reg add "HKCU\SOFTWARE\Valve\Steam" /v "SmoothScrollWebViews" /t REG_DWORD /d 0 /f >nul 2>&1
 reg add "HKCU\SOFTWARE\Valve\Steam" /v "DWriteEnable" /t REG_DWORD /d 0 /f >nul 2>&1
@@ -12713,6 +13019,7 @@ echo.
 echo.                                         %c%=======================================================
 echo.                                           %c%  Operation Completed, Press any key to continue%u%
 echo.                                         %c%=======================================================%u%
+call :DexSeal
 call :DexWaitKey
 goto ProgramDebloat
 
@@ -12747,6 +13054,8 @@ echo.
 echo.
 call :DexChoice "YN" "%c%Apply Program debloat? (Y/N)%u%"
 if errorlevel 2 goto ProgramDebloat
+call :DexGuard DEBLOAT "Program debloat" "LABEL:debloatprogram"
+if errorlevel 1 goto ProgramDebloat
 @echo off
 
 reg add "HKLM\Software\Policies\Microsoft\VisualStudio\SQM" /v "OptIn" /t REG_DWORD /d 0 /f
@@ -12864,76 +13173,163 @@ echo.
 echo.                                         %c%=======================================================
 echo.                                           %c%  Operation Completed, Press any key to continue%u%
 echo.                                         %c%=======================================================%u%
+call :DexSeal
 call :DexWaitKey
 goto ProgramDebloat
 
-:InterruptSchedulingLab
+:LatencyCenter
 call :SetupConsole
-call :DexHeader "Interrupt & Scheduling Lab"
-echo.
-echo  %c%Applies the "HoneCtrl" interrupt-routing tweak in one pass:%u%
-echo  %grey%- MSI Mode: enables Message-Signaled Interrupts for USB/GPU/Network/IDE%u%
-echo  %grey%- IRQ Affinity: steers GPU/USB/Network interrupts away from CPU core 0%u%
-echo  %grey%- Hyper-Threading systems get extra affinity tuning for USB/GPU/Network%u%
-echo  %grey%A revert snapshot of every key touched is captured before anything changes.%u%
+call :DexHeader "DPC and Latency Center"
 echo.
 call :DexTableHead "ACTION"
-call :DexRow 1 "Apply" "MSI mode and IRQ affinity" HIGH
-call :DexRow 2 "Revert last snapshot" "Restores the keys saved before" LOW
+call :DexRow 1 "Measure now" "20 samples, one per second" NONE
+call :DexRow 2 "Measure: before" "60 samples, kept to compare" NONE
+call :DexRow 3 "Measure: after" "60 samples, kept to compare" NONE
+call :DexRow 4 "Compare" "Before against after" NONE
+call :DexRow 5 "Export" "Latest measurement, JSON and CSV" NONE
+call :DexRow 6 "Drivers" "Network, audio, GPU and report" NONE
 echo.
-call :DexRiskLegend
-call :DexFooter
-set "M="
-set /p M=" %grey%Choose an option%u% %c%%DEX_ARROW%%u% "
-if "!M!"=="0" goto AdvancedMenu
-if "!M!"=="2" goto InterruptLabRevert
-if /I "!M!"=="H" goto menu
-if /I "!M!"=="C" goto GlobalSearch
-if /I "!M!"=="X" goto Destruct
-if not "!M!"=="1" (
-    set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
-    goto InterruptSchedulingLab
+echo  %grey%Read-only. Measure with the PC at rest, with the same programs open both times.%u%
+call :DexFooter 0HCX
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto AdvancedMenu
+if "!DEX_PICK!"=="0" goto AdvancedMenu
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if "!DEX_PICK!"=="1" (
+    call :DexShow perf-run latency now
+    goto LatencyCenter
 )
+if "!DEX_PICK!"=="2" (
+    call :DexShow perf-run latency before long
+    goto LatencyCenter
+)
+if "!DEX_PICK!"=="3" (
+    call :DexShow perf-run latency after long
+    goto LatencyCenter
+)
+if "!DEX_PICK!"=="4" (
+    call :DexShow perf-compare latency
+    goto LatencyCenter
+)
+if "!DEX_PICK!"=="5" (
+    call :DexShow perf-export latency
+    goto LatencyCenter
+)
+if "!DEX_PICK!"=="6" goto DriverCenter
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto LatencyCenter
 
-call :RequireExpertMode "Interrupt and Scheduling Lab (MSI Mode + IRQ Affinity)"
-if errorlevel 1 (
-    echo.
-    echo Interrupt and Scheduling Lab was not applied.
+:InterruptSchedulingLab
+call :SetupConsole
+call :DexHeader "Interrupt and Scheduling Lab"
+echo.
+call :DexEngine irq-list
+echo.
+echo  %grey%One device at a time. Windows already chooses well on most PCs.%u%
+call :DexFooter 0HCX R "Old Lab snapshot" U "Undo a change"
+call :DexAsk "Device number"
+if not defined DEX_PICK goto AdvancedMenu
+if "!DEX_PICK!"=="0" goto AdvancedMenu
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=IRQ"
+    set "DEX_UNDO_BACK=InterruptSchedulingLab"
+    goto UndoCenter
+)
+if /I "!DEX_PICK!"=="R" goto InterruptLabRevert
+set "DEX_IRQ_NUM=!DEX_PICK!"
+goto InterruptDevice
+
+:InterruptDevice
+call :SetupConsole
+call :DexHeader "Interrupt and Scheduling Lab"
+echo.
+set "DEX_A1=!DEX_IRQ_NUM!"
+call :DexEngine irq-info
+echo.
+if not "!DEX_ERC!"=="0" (
     pause
     goto InterruptSchedulingLab
 )
-call :InterruptLabSnapshot
-call :ApplyInterruptAffinity
-call :ApplyHyperThreadingAffinity
-call :ApplyMSIMode
-call :MarkRebootRequired "Interrupt and Scheduling Lab applied"
-call :LogEvent "OK" "Interrupt Scheduling Lab applied"
-echo.
-echo.                                         %yellow%=======================================================
-echo.                                           %c%  Operation Completed, Press any key to continue%u%
-echo.                                         %yellow%=======================================================
-echo %c%Reboot to apply the new interrupt routing. Use [2] Revert if a device misbehaves.%u%
-call :DexWaitKey
-goto InterruptSchedulingLab
-
-:InterruptLabSnapshot
-for /f "delims=" %%T in ('powershell -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss_fff" 2^>nul ^<nul') do set "DEX_IRQ_TIME=%%T"
-if not defined DEX_IRQ_TIME set "DEX_IRQ_TIME=%RANDOM%"
-set "DEX_IRQ_SNAPSHOT=%DEX_BACKUPS%\InterruptLab_%DEX_IRQ_TIME%"
-mkdir "%DEX_IRQ_SNAPSHOT%" >nul 2>&1
-set "DEX_IRQ_DEVLIST=%TEMP%\dex_irq_devices.txt"
-powershell -NoProfile -NonInteractive -Command "@(Get-CimInstance Win32_USBController,Win32_VideoController,Win32_NetworkAdapter,Win32_IDEController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' } | Select-Object -ExpandProperty PNPDeviceID -Unique) | Set-Content -Encoding ASCII -LiteralPath '%DEX_IRQ_DEVLIST%'" >nul 2>&1 <nul
-set /a DEX_IRQ_IDX=0
-if exist "%DEX_IRQ_DEVLIST%" for /f "usebackq delims=" %%i in ("%DEX_IRQ_DEVLIST%") do (
-    set /a DEX_IRQ_IDX+=1
-    reg export "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management" "%DEX_IRQ_SNAPSHOT%\dev_!DEX_IRQ_IDX!.reg" /y >nul 2>&1
-    >>"%DEX_IRQ_SNAPSHOT%\devices.txt" echo %%i
+call :DexTableHead "CHANGE"
+call :DexRow 1 "MSI on" "Message interrupts, no sharing" HIGH EXP
+call :DexRow 2 "MSI off" "Back to line interrupts" HIGH EXP
+call :DexRow 3 "High priority" "Served before other devices" HIGH EXP
+call :DexRow 4 "Spread over cores" "Only devices with many messages" HIGH EXP
+call :DexRow 5 "Fixed core" "You choose the core" HIGH EXP
+call :DexRow 6 "Windows default" "Removes priority and core choice" LOW
+call :DexRiskLegend EXP
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto InterruptSchedulingLab
+if "!DEX_PICK!"=="0" goto InterruptSchedulingLab
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=IRQ"
+    set "DEX_UNDO_BACK=InterruptDevice"
+    goto UndoCenter
 )
-del "%DEX_IRQ_DEVLIST%" >nul 2>&1
-> "%DEX_IRQ_SNAPSHOT%\metadata.txt" echo Created=%date% %time%
-> "%DEX_IRQ_SNAPSHOT_FILE%" echo %DEX_IRQ_SNAPSHOT%
-call :LogEvent "BACKUP" "Interrupt Lab snapshot created: %DEX_IRQ_SNAPSHOT%"
-exit /b 0
+if "!DEX_PICK!"=="1" (
+    set "DEX_A1=!DEX_IRQ_NUM!"
+    set "DEX_A2=msi-on"
+    echo.
+    call :DexEngine irq-plan
+    call :DexRunPlan
+    goto InterruptDevice
+)
+if "!DEX_PICK!"=="2" (
+    set "DEX_A1=!DEX_IRQ_NUM!"
+    set "DEX_A2=msi-off"
+    echo.
+    call :DexEngine irq-plan
+    call :DexRunPlan
+    goto InterruptDevice
+)
+if "!DEX_PICK!"=="3" (
+    set "DEX_A1=!DEX_IRQ_NUM!"
+    set "DEX_A2=prio-high"
+    echo.
+    call :DexEngine irq-plan
+    call :DexRunPlan
+    goto InterruptDevice
+)
+if "!DEX_PICK!"=="4" (
+    set "DEX_A1=!DEX_IRQ_NUM!"
+    set "DEX_A2=aff-spread"
+    echo.
+    call :DexEngine irq-plan
+    call :DexRunPlan
+    goto InterruptDevice
+)
+if "!DEX_PICK!"=="5" goto InterruptCore
+if "!DEX_PICK!"=="6" (
+    set "DEX_A1=!DEX_IRQ_NUM!"
+    set "DEX_A2=default"
+    echo.
+    call :DexEngine irq-plan
+    call :DexRunPlan
+    goto InterruptDevice
+)
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto InterruptDevice
+
+:InterruptCore
+echo.
+call :DexAsk "Core number, as in the list above, starting at 0"
+if not defined DEX_PICK goto InterruptDevice
+set "DEX_A1=!DEX_IRQ_NUM!"
+set "DEX_A2=aff-core"
+set "DEX_A3=!DEX_PICK!"
+echo.
+call :DexEngine irq-plan
+call :DexRunPlan
+goto InterruptDevice
 
 :InterruptLabRevert
 if not exist "%DEX_IRQ_SNAPSHOT_FILE%" (
@@ -12965,134 +13361,6 @@ echo.
 echo Snapshot restored. Restart Windows to complete the rollback.
 pause
 goto InterruptSchedulingLab
-
-:ApplyInterruptAffinity
-cls
-call :DexGetCPUInfo
-set "NumberOfCores=!DEX_CPU_CORES!"
-set "NumberOfLogicalProcessors=!DEX_CPU_THREADS!"
-if "!NumberOfCores!" == "2" (
-	exit /b 0
-)
-if !NumberOfCores! gtr 4 (
-	set "_aff_vc_found="
-	for /f "delims=" %%i in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-		set "_aff_vc_found=1"
-		reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePolicy" /t REG_DWORD /d "3" /f
-		reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "AssignmentSetOverride" /f
-	) >nul 2>nul
-	if not defined _aff_vc_found for /f %%i in ('wmic path Win32_VideoController get PNPDeviceID^| findstr /l "PCI\VEN_"') do (
-		reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePolicy" /t REG_DWORD /d "3" /f
-		reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "AssignmentSetOverride" /f
-	) > nul 2> nul
-	set "_aff_na_found="
-	for /f "delims=" %%i in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_NetworkAdapter -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-		set "_aff_na_found=1"
-		reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePolicy" /t REG_DWORD /d "5" /f
-		reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "AssignmentSetOverride" /f
-	) >nul 2>nul
-	if not defined _aff_na_found for /f %%i in ('wmic path Win32_NetworkAdapter get PNPDeviceID^| findstr /l "PCI\VEN_"') do (
-		reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePolicy" /t REG_DWORD /d "5" /f
-		reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "AssignmentSetOverride" /f
-	) > nul 2> nul
-)
-exit /b 0
-
-:: Hyper Threading ; Credits to HoneCtrl
-:ApplyHyperThreadingAffinity
-if !NumberOfLogicalProcessors! gtr !NumberOfCores! (
-set "_ht_usb_found="
-for /f "delims=" %%i in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_USBController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-	set "_ht_usb_found=1"
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePolicy" /t REG_DWORD /d "4" /f
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "AssignmentSetOverride" /t REG_BINARY /d "C0" /f
-	) >nul 2>nul
-if not defined _ht_usb_found for /f %%i in ('wmic path Win32_USBController get PNPDeviceID^| findstr /l "PCI\VEN_"') do (
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePolicy" /t REG_DWORD /d "4" /f
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "AssignmentSetOverride" /t REG_BINARY /d "C0" /f
-	) > nul 2> nul
-set "_ht_vc_found="
-for /f "delims=" %%i in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-	set "_ht_vc_found=1"
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePolicy" /t REG_DWORD /d "3" /f
-	reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "AssignmentSetOverride" /f
-	) >nul 2>nul
-if not defined _ht_vc_found for /f %%i in ('wmic path Win32_VideoController get PNPDeviceID^| findstr /l "PCI\VEN_"') do (
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePolicy" /t REG_DWORD /d "3" /f
-	reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "AssignmentSetOverride" /f
-	) > nul 2> nul
-set "_ht_na_found="
-for /f "delims=" %%i in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_NetworkAdapter -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-	set "_ht_na_found=1"
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePolicy" /t REG_DWORD /d "4" /f
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "AssignmentSetOverride" /t REG_BINARY /d "30" /f
-	) >nul 2>nul
-if not defined _ht_na_found for /f %%i in ('wmic path Win32_NetworkAdapter get PNPDeviceID^| findstr /l "PCI\VEN_"') do (
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePolicy" /t REG_DWORD /d "4" /f
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "AssignmentSetOverride" /t REG_BINARY /d "30" /f
-	) > nul 2> nul
-)
-exit /b 0
-
-:ApplyMSIMode
-cls
-set "_msi_usb_found="
-for /f "delims=" %%i in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_USBController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-	set "_msi_usb_found=1"
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" /v "MSISupported" /t REG_DWORD /d "1" /f
-	reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePriority" /f
-) >nul 2>nul
-if not defined _msi_usb_found for /f %%i in ('wmic path Win32_USBController get PNPDeviceID ^| findstr /l "PCI\VEN_"') do (
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" /v "MSISupported" /t REG_DWORD /d "1" /f
-	reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePriority" /f
-) > nul 2> nul
-
-set "_msi_vc_found="
-for /f "delims=" %%i in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-	set "_msi_vc_found=1"
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" /v "MSISupported" /t REG_DWORD /d "1" /f
-	reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePriority" /f
-) >nul 2>nul
-if not defined _msi_vc_found for /f %%i in ('wmic path Win32_VideoController get PNPDeviceID ^| findstr /l "PCI\VEN_"') do (
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" /v "MSISupported" /t REG_DWORD /d "1" /f
-	reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePriority" /f
-) > nul 2> nul
-
-set "_msi_na_found="
-for /f "delims=" %%i in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_NetworkAdapter -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-	set "_msi_na_found=1"
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" /v "MSISupported" /t REG_DWORD /d "1" /f
-	reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePriority" /f
-) >nul 2>nul
-if not defined _msi_na_found for /f %%i in ('wmic path Win32_NetworkAdapter get PNPDeviceID ^| findstr /l "PCI\VEN_"') do (
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" /v "MSISupported" /t REG_DWORD /d "1" /f
-	reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePriority" /f
-) > nul 2> nul
-
-set "_msi_ide_found="
-for /f "delims=" %%i in ('powershell -NoProfile -NonInteractive -Command "Get-CimInstance -ClassName Win32_IDEController -ErrorAction SilentlyContinue | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' } | Select-Object -ExpandProperty PNPDeviceID" 2^>nul ^<nul') do (
-	set "_msi_ide_found=1"
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" /v "MSISupported" /t REG_DWORD /d "1" /f
-	reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePriority" /f
-) >nul 2>nul
-if not defined _msi_ide_found for /f %%i in ('wmic path Win32_IDEController get PNPDeviceID ^| findstr /l "PCI\VEN_"') do (
-	reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" /v "MSISupported" /t REG_DWORD /d "1" /f
-	reg.exe delete "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePriority" /f
-) > nul 2> nul
-
-rem The inner "if" block below used to be left open, so cmd swallowed the
-rem chcp and the "exit /b" that follow and kept scanning into :ScheduledTasks
-rem looking for the missing ")". The VMware branch was dead code as well: the
-rem last reg.exe add overwrote DevicePriority with REG_DWORD 2 either way, and
-rem %VMWare% expanded at parse time (always empty inside the block).
-for /f %%i in ('powershell -NoProfile -NonInteractive -Command "(Get-CimInstance Win32_NetworkAdapter -ErrorAction SilentlyContinue).PNPDeviceID" 2^>nul ^<nul') do (
-    set "str=%%i"
-    if "!str:PCI\VEN_=!" neq "!str!" (
-        reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties" /v "MSISupported" /t REG_DWORD /d "1" /f
-        reg.exe add "HKLM\SYSTEM\CurrentControlSet\Enum\%%i\Device Parameters\Interrupt Management\Affinity Policy" /v "DevicePriority" /t REG_DWORD /d "2" /f
-    )
-) > nul 2> nul
-exit /b 0
 
 :ScheduledTasks
 call :SetupConsole
@@ -13180,11 +13448,14 @@ if errorlevel 2 (
     del "%DEX_TASK_LIST%" >nul 2>&1
     goto AdvancedMenu
 )
+call :DexGuard TASKS "Scheduled tasks" "TASKFILE:%DEX_TASK_LIST%+LABEL:ScheduledTasks"
+if errorlevel 1 goto AdvancedMenu
 for /f "usebackq delims=" %%T in ("%DEX_TASK_LIST%") do schtasks /change /tn "%%T" /disable >nul 2>&1
 del "%DEX_TASK_LIST%" >nul 2>&1
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume" /v "Enabled" /t REG_DWORD /d 0 /f >nul 2>&1
 reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume" /v "UsePerformanceMode" /t REG_DWORD /d 0 /f >nul 2>&1
 call :LogEvent "OK" "Scheduled diagnostic tasks disabled"
+call :DexSeal
 echo.
 echo.                                         %yellow%=======================================================
 echo.                                           %c%  Operation Completed, Press any key to continue%u%
@@ -13197,12 +13468,13 @@ call :SetupConsole
 call :DexHeader "Game Boosters"
 echo.
 call :DexTableHead "GAME"
-call :DexRow 1 "Valorant" "Game-specific settings" NONE
-call :DexRow 2 "Counter-Strike 2" "Game-specific settings" NONE
-call :DexRow 3 "Minecraft" "Game-specific settings" NONE
-call :DexRow 4 "Fortnite" "Game-specific settings" NONE
-call :DexRow 5 "Warzone" "Game-specific settings" NONE
-call :DexRow 6 "Select your Own Game" "Toggle tweaks for any .exe" NONE
+call :DexRow 1 "Valorant" "Detects it, offers safe changes" MOD
+call :DexRow 2 "Counter-Strike 2" "Detects it, offers safe changes" MOD
+call :DexRow 3 "Minecraft" "Detects it, offers safe changes" MOD
+call :DexRow 4 "Fortnite" "Detects it, offers safe changes" MOD
+call :DexRow 5 "Warzone" "Detects it, offers safe changes" MOD
+call :DexRow 6 "Select your Own Game" "Same changes for any .exe" MOD
+call :DexRow 7 "Roblox" "Detects it, offers safe changes" MOD
 echo.
 call :DexFooter
 set "M="
@@ -13214,6 +13486,7 @@ if "!M!"=="3" goto Minecraft
 if "!M!"=="4" goto Fortnite
 if "!M!"=="5" goto Warzone
 if "!M!"=="6" goto SelectGame
+if "!M!"=="7" goto Roblox
 if /I "!M!"=="H" goto menu
 if /I "!M!"=="C" goto GlobalSearch
 if /I "!M!"=="X" goto Destruct
@@ -13222,360 +13495,103 @@ goto Boosters
 
 :SelectGame
 call :SetupConsole
+call :DexHeader "Select your Own Game"
 echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|                         SELECT YOUR OWN GAME                                 ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Choose a game .exe to toggle performance optimizations:%u%
-echo %c%- GPU High Performance mode%u%
-echo %c%- Fullscreen Optimizations disabled%u%
-echo %c%- CPU Priority set to High%u%
-echo.
-echo %c%Running this again on the same game will UNDO the tweaks.%u%
-echo.
-echo.
-echo Please select the game executable ^(file^) for applying performance tweaks:
-for /f "delims=" %%p in ('powershell -NoProfile -NonInteractive -Command "Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Executable Files (*.exe)|*.exe'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){ Write-Output $d.FileName }" ^<nul') do set "file=%%p"
-if "%file%"=="" (
-    echo No file was selected.
-    pause
-    goto Boosters
-)
-cls
-
-for %%F in ("%file%") do (
-    reg query "HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" /v "%%~F" >nul 2>&1 && (
-        reg delete "HKCU\Software\Microsoft\DirectX\UserGpuPreferences" /v "%%~F" /f >nul 2>&1
-        reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" /v "%%~F" /f >nul 2>&1
-        reg delete "HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\%%~nxF\PerfOptions" /v "CpuPriorityClass" /f >nul 2>&1
-        echo Undid Game Optimizations for %%~nxF
-    ) || (
-        reg add "HKCU\Software\Microsoft\DirectX\UserGpuPreferences" /v "%%~F" /t REG_SZ /d "GpuPreference=2;" /f >nul 2>&1
-        reg add "HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" /v "%%~F" /t REG_SZ /d "~ DISABLEDXMAXIMIZEDWINDOWEDMODE" /f >nul 2>&1
-        reg add "HKLM\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\%%~nxF\PerfOptions" /v "CpuPriorityClass" /t REG_DWORD /d "3" /f >nul 2>&1
-        echo Applied: GPU High Performance, Fullscreen Optimizations Disabled, CPU Priority Set for %%~nxF
-    )
-)
-echo.
-echo.
-echo.                                         %c%=======================================================
-echo.                                           %c%  Operation Completed, Press any key to continue%u%
-echo.                                         %c%=======================================================%u%
-call :DexWaitKey
+call :DexPickExe
+if not defined DEX_PICK goto Boosters
+set "DEX_A1=!DEX_PICK!"
+call :DexEngine game-custom
+if "!DEX_ERC!"=="0" goto GameScreenMenu
+pause
 goto Boosters
 
 :Valorant
-call :SetupConsole
-echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|                          VALORANT OPTIMIZER                                  ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Applying Valorant-specific optimizations:%u%
-echo %c%- CFG process mitigation for Valorant/VGC/VGTray%u%
-echo %c%- QoS DSCP 46 ^(Expedited Forwarding^) for both Valorant executables%u%
-echo %c%- Riot Client CPU priority elevated to High%u%
-echo %c%- Auto-update and ping telemetry disabled%u%
-echo.
-echo.
-for %%i in (valorant valorant-win64-shipping vgtray vgc) do (
-    PowerShell -NoProfile -NonInteractive -Command "Set-ProcessMitigation -Name %%i.exe -Enable CFG" <nul
-)
-
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "Version" /t REG_SZ /d "1.0" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "Application Name" /t REG_SZ /d "valorant.exe" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "Protocol" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "Local Port" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "Local IP" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "Local IP Prefix Length" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "Remote Port" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "Remote IP" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "Remote IP Prefix Length" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "DSCP Value" /t REG_SZ /d "46" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT" /v "Throttle Rate" /t REG_SZ /d "-1" /f
-
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "Version" /t REG_SZ /d "1.0" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "Application Name" /t REG_SZ /d "VALORANT-Win64-Shipping.exe" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "Protocol" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "Local Port" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "Local IP" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "Local IP Prefix Length" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "Remote Port" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "Remote IP" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "Remote IP Prefix Length" /t REG_SZ /d "*" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "DSCP Value" /t REG_SZ /d "46" /f
-reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\VALORANT-Shipping" /v "Throttle Rate" /t REG_SZ /d "-1" /f
-
-powershell -NoProfile -NonInteractive -Command "Get-Process RiotClientServices -ErrorAction SilentlyContinue | ForEach-Object { $_.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::High }" >nul 2>&1 <nul
-
-reg.exe add "HKCU\Software\Riot Games\Riot Client" /v "autoUpdateOnLaunch" /t REG_DWORD /d 0 /f
-reg.exe add "HKCU\Software\Riot Games\Riot Client" /v "pingUrl" /t REG_SZ /d "" /f
-echo.
-echo.
-echo.                                         %c%=======================================================
-echo.                                           %c%  Operation Completed, Press any key to continue%u%
-echo.                                         %c%=======================================================%u%
-call :DexWaitKey
-goto Boosters
+set "DEX_GAME=valorant"
+goto GameScreen
 
 :Fortnite
-call :SetupConsole
-echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|                          FORTNITE OPTIMIZER                                  ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Applying Fortnite-specific optimizations:%u%
-echo %c%- FortniteClient CPU priority set to High%u%
-echo %c%- Junk cache cleared from LocalAppData%u%
-echo %c%- Priority separation and multimedia priority tweaked%u%
-echo %c%- Render resolution scale set to 50%% of native ^(safe floor for readability^)%u%
-echo %c%- Shadows, effects, textures, and view distance set to lowest for max FPS%u%
-echo %c%- Game DVR and Fullscreen Optimizations disabled%u%
-echo.
-set "DEX_FN_RES=50"
-echo %c%Dropping render resolution further to 30%% of native gains a few extra FPS%u%
-echo %c%but noticeably blurs the image and can hurt target visibility.%u%
-call :DexChoice "YN" "%c%Use the aggressive 30%%%% resolution scale instead of the 50%%%% safe floor? (Y/N)%u%"
-if not errorlevel 2 set "DEX_FN_RES=30"
-echo.
-echo %c%Resolution scale will be set to !DEX_FN_RES!%% of native.%u%
-echo.
-reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\FortniteClient-Win64-Shipping.exe\PerfOptions" /t REG_DWORD /v CpuPriorityClass /d 3 /f >nul 2>&1
-for %%D in ("%localappdata%\FortniteGame\Saved\Logs" "%localappdata%\FortniteGame\Saved\Crashes" "%localappdata%\FortniteGame\Saved\webcache" "%localappdata%\FortniteGame\Saved\PersistentDownloadDir") do if exist "%%~D" (
-    rmdir /s /q "%%~D" >nul 2>&1
-)
-reg add "HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl" /v "Win32PrioritySeparation" /t REG_DWORD /d 38 /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\WMPlayer" /v "Priority" /t REG_DWORD /d 2 /f >nul 2>&1
-reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\Audio" /v "Priority" /t REG_DWORD /d 1 /f >nul 2>&1
-reg add "HKCU\Software\Epic Games\Unreal Engine\Identifiers\Fortnite" /v "sg.ResolutionQuality" /t REG_DWORD /d !DEX_FN_RES! /f >nul 2>&1
-reg add "HKCU\Software\Epic Games\Unreal Engine\Identifiers\Fortnite" /v "sg.ShadowQuality" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\Software\Epic Games\Unreal Engine\Identifiers\Fortnite" /v "sg.EffectsQuality" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\Software\Epic Games\Unreal Engine\Identifiers\Fortnite" /v "sg.TexturesQuality" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\Software\Epic Games\Unreal Engine\Identifiers\Fortnite" /v "sg.bSmoothFrameRate" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\Software\Epic Games\Unreal Engine\Identifiers\Fortnite" /v "sg.ViewDistanceQuality" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\Software\Epic Games\Unreal Engine\Identifiers\Fortnite" /v "sg.GameThreadPriority" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_Enabled" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_FSEBehavior" /t REG_DWORD /d 2 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_FSEBehaviorMode" /t REG_DWORD /d 2 /f >nul 2>&1
-reg add "HKCU\Control Panel\Mouse" /v "MouseSensitivity" /t REG_SZ /d "10" /f >nul 2>&1
-reg add "HKCU\Control Panel\Mouse" /v "MouseSpeed" /t REG_SZ /d "0" /f >nul 2>&1
-cls
-echo.
-echo.                                         %c%=======================================================
-echo.                                           %c%  Operation Completed, Press any key to continue%u%
-echo.                                         %c%=======================================================%u%
-call :DexWaitKey
-goto Boosters
+set "DEX_GAME=fortnite"
+goto GameScreen
 
 :CS2
-call :SetupConsole
-echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|                       COUNTER-STRIKE 2 OPTIMIZER                             ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Applying CS2-specific optimizations:%u%
-echo %c%- CS2 process CPU priority elevated to High%u%
-echo %c%- Mouse acceleration disabled%u%
-echo %c%- Game DVR and Fullscreen Optimizations disabled%u%
-echo %c%- Pagefile optimized for system RAM%u%
-echo %c%- Steam overlay, auto-update and cache cleared%u%
-echo.
-echo.
-powershell -NoProfile -NonInteractive -Command "Get-Process cs2 -ErrorAction SilentlyContinue | ForEach-Object { $_.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::High }" >nul 2>&1 <nul
-
-reg add "HKCU\Control Panel\Mouse" /v "MouseSensitivity" /t REG_SZ /d "10" /f >nul 2>&1
-reg add "HKCU\Control Panel\Mouse" /v "MouseSpeed" /t REG_SZ /d "0" /f >nul 2>&1
-reg add "HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" /v "C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe" /t REG_SZ /d "~DISABLEMOUSEACCELERATION" /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_Enabled" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_FSEBehavior" /t REG_DWORD /d 2 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_FSEBehaviorMode" /t REG_DWORD /d 2 /f >nul 2>&1
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v "MaxConnectionsPerServer" /t REG_DWORD /d 16 /f >nul 2>&1
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v "MaxConnectionsPer1_0Server" /t REG_DWORD /d 16 /f >nul 2>&1
-
-for /f %%r in ('powershell -NoProfile -NonInteractive -Command "[math]::Round((Get-CimInstance Win32_PhysicalMemory | Measure-Object -Property Capacity -Sum).Sum/1MB)" ^<nul') do set "TotalRAMMB=%%r"
-powershell -NoProfile -NonInteractive -Command "$ram=[math]::Round((Get-CimInstance Win32_PhysicalMemory | Measure-Object -Property Capacity -Sum).Sum/1MB); $pf=[math]::Min([math]::Max($ram*2,4096),32768); $cs=Get-CimInstance Win32_ComputerSystem; Set-CimInstance -InputObject $cs -Property @{AutomaticManagedPagefile=$false}; $existing=Get-CimInstance Win32_PageFileSetting; if($existing){Set-CimInstance -InputObject $existing -Property @{InitialSize=$pf;MaximumSize=$pf}}else{New-CimInstance -ClassName Win32_PageFileSetting -Property @{Name='C:\pagefile.sys';InitialSize=$pf;MaximumSize=$pf}}" >nul 2>&1 <nul
-
-reg add "HKCU\System\GameConfigStore" /v "GameBarEnabled" /t REG_DWORD /d 0 /f >nul 2>&1
-taskkill /f /im "steam.exe" >nul 2>&1
-reg add "HKCU\Software\Valve\Steam" /v "EnableOverlay" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\Software\Valve\Steam" /v "TcpAckFrequency" /t REG_DWORD /d 1 /f >nul 2>&1
-reg add "HKCU\Software\Valve\Steam" /v "TcpNoDelay" /t REG_DWORD /d 1 /f >nul 2>&1
-rd /s /q "%LOCALAPPDATA%\Steam\htmlcache" >nul 2>&1
-rd /s /q "%PROGRAMFILES(X86)%\Steam\appcache" >nul 2>&1
-reg add "HKCU\Software\Valve\Steam" /v "AutoUpdateEnabled" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\Software\Valve\Steam" /v "SilentStartup" /t REG_DWORD /d 1 /f >nul 2>&1
-
-cls
-echo.
-echo.                                         %c%=======================================================
-echo.                                           %c%  Operation Completed, Press any key to continue%u%
-echo.                                         %c%=======================================================%u%
-call :DexWaitKey
-goto Boosters
+set "DEX_GAME=cs2"
+goto GameScreen
 
 :Warzone
-call :SetupConsole
-echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|                           WARZONE OPTIMIZER                                  ^|
-echo +==============================================================================+%u%
-echo.
-echo %c%Applying Warzone-specific optimizations:%u%
-echo %c%- Priority separation tuned for responsiveness%u%
-echo %c%- Video memory and VSync tweaks applied%u%
-echo %c%- Game DVR and Fullscreen Optimizations disabled%u%
-echo %c%- Mouse acceleration disabled%u%
-echo %c%- Pagefile optimized for system RAM%u%
-echo.
-echo.
-reg add "HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl" /v "Win32PrioritySeparation" /t REG_DWORD /d 38 /f >nul 2>&1
-reg add "HKCU\Software\Activision\ModernWarfare" /v "VideoMemoryScale" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\Software\Activision\ModernWarfare" /v "VerticalSyncEnabled" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_Enabled" /t REG_DWORD /d 0 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_FSEBehavior" /t REG_DWORD /d 2 /f >nul 2>&1
-reg add "HKCU\System\GameConfigStore" /v "GameDVR_FSEBehaviorMode" /t REG_DWORD /d 2 /f >nul 2>&1
-reg add "HKCU\Control Panel\Mouse" /v "MouseSensitivity" /t REG_SZ /d "10" /f >nul 2>&1
-reg add "HKCU\Control Panel\Mouse" /v "MouseSpeed" /t REG_SZ /d "0" /f >nul 2>&1
-powershell -NoProfile -NonInteractive -Command "$ram=[math]::Round((Get-CimInstance Win32_PhysicalMemory | Measure-Object -Property Capacity -Sum).Sum/1MB); $pf=[math]::Min([math]::Max($ram*2,4096),32768); $cs=Get-CimInstance Win32_ComputerSystem; Set-CimInstance -InputObject $cs -Property @{AutomaticManagedPagefile=$false}; $existing=Get-CimInstance Win32_PageFileSetting; if($existing){Set-CimInstance -InputObject $existing -Property @{InitialSize=$pf;MaximumSize=$pf}}else{New-CimInstance -ClassName Win32_PageFileSetting -Property @{Name='C:\pagefile.sys';InitialSize=$pf;MaximumSize=$pf}}" >nul 2>&1 <nul
-cls
-echo.
-echo.                                         %c%=======================================================
-echo.                                           %c%  Operation Completed, Press any key to continue%u%
-echo.                                         %c%=======================================================%u%
-call :DexWaitKey
-goto Boosters
+set "DEX_GAME=warzone"
+goto GameScreen
 
 :Minecraft
+set "DEX_GAME=minecraft"
+goto GameScreen
+
+:Roblox
+set "DEX_GAME=roblox"
+goto GameScreen
+
+:GameScreen
+rem Finds the installed game first. Nothing is offered for a game that is not here.
 call :SetupConsole
+call :DexHeader "Game Boosters"
 echo.
-echo.
-echo %c%+==============================================================================+
-echo ^|                          MINECRAFT OPTIMIZER                                 ^|
-echo +==============================================================================+%u%
-echo.
-rem Check the game folder before anything is written. Outside a ( ) block on
-rem purpose: a ")" in the profile path would break a parenthesized block.
-if exist "%APPDATA%\.minecraft\" goto MinecraftFolderFound
-echo %red%Minecraft was not found: "%APPDATA%\.minecraft" does not exist.%u%
-echo %c%Start the Minecraft Launcher once with this Windows account, then try again.%u%
-echo %c%Nothing was written.%u%
-call :LogEvent "SKIP" "Minecraft optimizer skipped: .minecraft folder not found"
-echo.
-call :DexWaitKey
+set "DEX_A1=!DEX_GAME!"
+call :DexEngine game-use
+if "!DEX_ERC!"=="0" goto GameScreenMenu
+pause
 goto Boosters
 
-:MinecraftFolderFound
-echo %c%Writes JVMarguments.txt and an OptiFine optionsof.txt to:%u%
-echo %c%"%APPDATA%\.minecraft"%u%
-echo %orange%An existing optionsof.txt is replaced with the low quality / high FPS preset.%u%
+:GameScreenMenu
+call :SetupConsole
+call :DexHeader "Game Boosters"
 echo.
-call :DexChoice "YN" "%c%Apply Minecraft optimizations? (Y/N)%u%"
-if errorlevel 2 goto Boosters
+call :DexEngine game-show
 echo.
-(
-    echo -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -XX:G1HeapWastePercent=10 -XX:G1MixedGCCountTarget=4 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1 -Dusing.aikars.flags=true -Daikars.new.flags=true
-) > "%APPDATA%\.minecraft\JVMarguments.txt"
-
-(
-    echo ofFogType:3
-    echo ofFogStart:0.6
-    echo ofMipmapType:0
-    echo ofOcclusionFancy:false
-    echo ofSmoothFps:false
-    echo ofSmoothWorld:false
-    echo ofAoLevel:0.0
-    echo ofClouds:3
-    echo ofCloudsHeight:0.0
-    echo ofTrees:1
-    echo ofDroppedItems:1
-    echo ofRain:3
-    echo ofAnimatedWater:0
-    echo ofAnimatedLava:0
-    echo ofAnimatedFire:true
-    echo ofAnimatedPortal:true
-    echo ofAnimatedRedstone:false
-    echo ofAnimatedExplosion:true
-    echo ofAnimatedFlame:true
-    echo ofAnimatedSmoke:true
-    echo ofVoidParticles:false
-    echo ofWaterParticles:true
-    echo ofPortalParticles:true
-    echo ofPotionParticles:true
-    echo ofFireworkParticles:true
-    echo ofDrippingWaterLava:true
-    echo ofAnimatedTerrain:true
-    echo ofAnimatedTextures:true
-    echo ofRainSplash:false
-    echo ofLagometer:false
-    echo ofShowFps:false
-    echo ofAutoSaveTicks:28800
-    echo ofBetterGrass:3
-    echo ofConnectedTextures:3
-    echo ofWeather:false
-    echo ofSky:false
-    echo ofStars:false
-    echo ofSunMoon:true
-    echo ofVignette:1
-    echo ofChunkUpdates:1
-    echo ofChunkUpdatesDynamic:false
-    echo ofTime:0
-    echo ofAaLevel:0
-    echo ofAfLevel:1
-    echo ofProfiler:false
-    echo ofBetterSnow:false
-    echo ofSwampColors:false
-    echo ofRandomEntities:false
-    echo ofCustomFonts:false
-    echo ofCustomColors:false
-    echo ofCustomItems:false
-    echo ofCustomSky:true
-    echo ofShowCapes:true
-    echo ofNaturalTextures:false
-    echo ofEmissiveTextures:false
-    echo ofLazyChunkLoading:true
-    echo ofRenderRegions:true
-    echo ofSmartAnimations:true
-    echo ofDynamicFov:false
-    echo ofAlternateBlocks:false
-    echo ofDynamicLights:3
-    echo ofScreenshotSize:1
-    echo ofCustomEntityModels:false
-    echo ofCustomGuis:false
-    echo ofShowGlErrors:false
-    echo ofFastMath:true
-    echo ofFastRender:true
-    echo ofTranslucentBlocks:0
-    echo ofChatBackground:3
-    echo ofChatShadow:false
-    echo ofTelemetry:2
-    echo key_of.key.zoom:key.keyboard.left.control
-) > "%APPDATA%\.minecraft\optionsof.txt"
-
-echo %c%Applying Minecraft-specific optimizations:%u%
-echo %c%- Aikars optimized JVM flags written to JVMarguments.txt%u%
-echo %c%- OptiFine config applied ^(low quality / high FPS preset^)%u%
-echo %c%- Animations, particles and weather effects minimized%u%
-echo.
-echo %c%To use the JVM flags: open your Minecraft Launcher, go to%u%
-echo %c%Installations, edit your profile, and paste the contents of%u%
-echo %c%JVMarguments.txt into the JVM Arguments field.%u%
-echo.
-echo.
-echo   Open Minecraft launcher and put the code inside JVMarguments in JVM Arguments
-echo.
-echo.                                         %c%=======================================================
-echo.                                           %c%  Operation Completed, Press any key to continue%u%
-echo.                                         %c%=======================================================%u%
-call :DexWaitKey
-goto Boosters
+call :DexTableHead "CHANGE"
+call :DexRow 1 "High performance GPU" "For PCs with two GPUs" LOW
+call :DexRow 2 "Fullscreen optimizations off" "Older DirectX games" MOD EXP
+call :DexRow 3 "CPU priority above normal" "Not for anticheat games" MOD EXP
+call :DexRow 4 "Lighter graphics preset" "Only Fortnite and Minecraft" LOW
+call :DexRow 5 "Remove old booster values" "From earlier Dex versions" LOW
+call :DexRow 6 "Tips for this game" "Settings to change in the game" NONE
+call :DexRiskLegend EXP
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto Boosters
+if "!DEX_PICK!"=="0" goto Boosters
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=GAME"
+    set "DEX_UNDO_BACK=GameScreenMenu"
+    goto UndoCenter
+)
+if "!DEX_PICK!"=="1" (
+    call :DexPlanOf game-plan gpu
+    goto GameScreenMenu
+)
+if "!DEX_PICK!"=="2" (
+    call :DexPlanOf game-plan fso
+    goto GameScreenMenu
+)
+if "!DEX_PICK!"=="3" (
+    call :DexPlanOf game-plan priority
+    goto GameScreenMenu
+)
+if "!DEX_PICK!"=="4" (
+    call :DexPlanOf game-plan preset
+    goto GameScreenMenu
+)
+if "!DEX_PICK!"=="5" (
+    call :DexPlanOf game-plan clean
+    goto GameScreenMenu
+)
+if "!DEX_PICK!"=="6" (
+    call :DexShow game-tips
+    goto GameScreenMenu
+)
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto GameScreenMenu
 
 :Toolbox
 call :SetupConsole
@@ -14290,7 +14306,33 @@ powershell -NoProfile -NonInteractive -Command "$lines=[IO.File]::ReadAllLines($
 set "DEX_SELF_RC=%errorlevel%"
 if "%DEX_SELF_RC%"=="0" powershell -NoProfile -NonInteractive -Command "$lines=[IO.File]::ReadAllLines($env:DEX_SELF_FILE,[Text.UTF8Encoding]::new($false));$active=@($lines|Where-Object{$_ -notmatch '^\s*(?:rem\b|::)' -and $_ -notmatch '\$patterns=@'});$pct=[char]37;$unsafeInput=$pct+'(?:userInput|preset|M|input|choice|TR_OPT|TR_CUSTOM|NvChoice|svc_mode|IA_MODE|G(?:1|2|3|4|5|6|7|8|9|10|11)|bl_choice|sc_choice|ENC_PICK|QUAL_PICK|mainChoice|p1Choice|p2Choice|p3Choice|p4Choice|confirm|searchTerm|installPkg|confirmInstall|uninstallPackage|confirmUninstall|hyperv_choice|restart_choice|featureChoice|defenderConfirm)(?::[^'+$pct+']+)?'+$pct;$patterns=@('\biex\s*\(','DownloadString\s*\(','\bbcdedit\b.*(?:nointegritychecks|disableelamdrivers|nx\s+AlwaysOff)','\b(?:del|rd|rmdir|move|ren|takeown)\b.*(?:\\System32\\|\\WindowsApps\\|\\DriverStore\\)','rmdir\s+/s\s+/q\s+.*\\FortniteGame.*$',$unsafeInput);$bad=@();for($i=0;$i-lt$active.Count;$i++){foreach($p in $patterns){if($active[$i]-match $p){$bad+=$active[$i];break}}};if($bad.Count){Write-Host 'Blocked safety patterns found:'; $bad|Select-Object -Unique|ForEach-Object{Write-Host ('  '+$_)};exit 1};Write-Host 'PASS: interactive input and destructive-command safety guards are valid.';exit 0" <nul
 if errorlevel 1 set "DEX_SELF_RC=1"
+rem Engine tests run on simulated state and on a private registry hive file.
+set "DEX_VERB="
+set "DEX_MOCK_FILE="
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:DEX_SELF);$a=$t.IndexOf('#DEX-ENGINE-'+'BEGIN',[StringComparison]::Ordinal);$b=$t.IndexOf('#DEX-ENGINE-'+'END',[StringComparison]::Ordinal);if($a -lt 0 -or $b -lt $a){Write-Host 'Engine part is missing.';exit 1};. ([scriptblock]::Create($t.Substring($a,$b-$a)));exit $script:RC" <nul
+if errorlevel 1 set "DEX_SELF_RC=1"
+if "%DEX_SELF_RC%"=="0" (echo SELF-TEST RESULT: PASS) else (echo SELF-TEST RESULT: FAIL)
 endlocal & exit /b %DEX_SELF_RC%
+
+:DexScreenTestEntry
+rem ---------------------------------------------------------------------------
+rem Opens one screen on simulated data:  Dex-Tweaks.bat --screen-test Label
+rem Needs DEX_TEST_ROOT (an empty folder) and DEX_MOCK_FILE, so the engine can
+rem neither read nor write the machine. Used by tests\Test-Screens.ps1.
+rem ---------------------------------------------------------------------------
+if not defined DEX_TEST_ROOT goto DexScreenTestRefused
+if not defined DEX_MOCK_FILE goto DexScreenTestRefused
+setlocal enabledelayedexpansion
+set "DEX_CHOICE_BROKEN=1"
+set "DEX_SCREEN_TEST=%~2"
+if not defined DEX_SCREEN_TEST set "DEX_SCREEN_TEST=menu"
+call :InitializeDexRuntime
+call :DetectOperatingSystem
+>"%DEX_STATE_DIR%\agreement.accepted" echo accepted
+goto variables
+:DexScreenTestRefused
+echo --screen-test needs DEX_TEST_ROOT and DEX_MOCK_FILE.
+exit /b 2
 
 :DexSmokeTestEntry
 @echo off
@@ -14298,6 +14340,9 @@ setlocal enabledelayedexpansion
 set "DEX_TEST_ROOT=%TEMP%\DexTweaksSmoke_%RANDOM%_%RANDOM%"
 call :InitializeDexRuntime
 set "DEX_SMOKE_INVALID=0"
+rem The engine reads and writes this file instead of the machine.
+set "DEX_MOCK_FILE=%DEX_TEST_ROOT%\mock.json"
+>"!DEX_MOCK_FILE!" echo {"state":{"svc||wuauserv":{"s":"present","k":"Start","d":"Manual"},"svc||bits":{"s":"present","k":"Start","d":"Manual"},"svc||wsearch":{"s":"present","k":"Start","d":"Disabled"},"power||":{"s":"present","k":"Guid","d":"aaaaaaaa-0000-0000-0000-000000000000"},"bcd||":{"s":"present","k":"Bcd","d":"x"}}}
 set "DEX_TEST_BUILD=19044"
 call :DetectOperatingSystem
 if errorlevel 1 set "DEX_SMOKE_INVALID=1"
@@ -14326,6 +14371,19 @@ for /f "usebackq eol=# delims=" %%Q in ("%DEX_QUEUE%") do (
     if errorlevel 1 set "DEX_SMOKE_INVALID=1"
 )
 call :CreateManagedSnapshot "Smoke_Test"
+if errorlevel 1 set "DEX_SMOKE_INVALID=1"
+call :DexEngine queue-check
+if not "!DEX_ERC!"=="0" set "DEX_SMOKE_INVALID=1"
+findstr /V /C:"DEFENDER_ON" "%DEX_QUEUE%" >"%DEX_QUEUE%.tmp"
+copy /y "%DEX_QUEUE%.tmp" "%DEX_QUEUE%" >nul
+call :DexEngine queue-apply
+set "_dxsr="
+set /p _dxsr=<"%DEX_STATE_DIR%\queue_result.txt"
+for /f "tokens=1,3" %%A in ("!_dxsr!") do if "%%A"=="0" (set "DEX_SMOKE_INVALID=1") else if not "%%B"=="0" set "DEX_SMOKE_INVALID=1"
+call :DexEngine undo-all
+if not "!DEX_ERC!"=="30" if not "!DEX_ERC!"=="31" set "DEX_SMOKE_INVALID=1"
+findstr /C:"aaaaaaaa-0000" "!DEX_MOCK_FILE!" >nul
+if errorlevel 1 set "DEX_SMOKE_INVALID=1"
 if not exist "%DEX_LOG%" set "DEX_SMOKE_INVALID=1"
 if not exist "%DEX_CATALOG%" set "DEX_SMOKE_INVALID=1"
 if not exist "%DEX_QUEUE%" set "DEX_SMOKE_INVALID=1"
@@ -14342,7 +14400,7 @@ if "%DEX_SMOKE_INVALID%"=="1" (
     endlocal
     exit /b 1
 )
-echo PASS: Windows 10/11 detection, runtime, dashboard, profile queue and snapshot are operational.
+echo PASS: Windows 10/11 detection, runtime, dashboard, profile queue, snapshot, apply and undo are operational.
 rd /s /q "%DEX_TEST_ROOT%" >nul 2>&1
 echo Temporary smoke-test data cleaned.
 endlocal
@@ -14370,6 +14428,17 @@ del /f /q /s "%windir%\Temp\*" >nul 2>&1
 call :LogEvent "MAINTENANCE" "Auto-maintenance finished DISM=%DEX_MAINT_DISM_RC% SFC=%DEX_MAINT_SFC_RC%"
 endlocal
 exit /b 0
+
+:DexProtectedServices
+rem ---------------------------------------------------------------------------
+rem Services no part of Dex may disable: boot, sign-in (PIN, biometrics, smart
+rem card), security, update, recovery, audio core and network core. Used by
+rem :DisableService and by the engine, which locks everything if it is missing.
+rem ---------------------------------------------------------------------------
+set "DEX_PROTECTED_SVCS=;RpcSs;RpcEptMapper;DcomLaunch;LSM;SamSs;Netlogon;KeyIso;VaultSvc;CryptSvc;EventLog;EventSystem;SENS;Schedule;Power;PlugPlay;DeviceInstall;DeviceAssociationService;ProfSvc;UserManager;gpsvc;Winmgmt;TrustedInstaller;msiserver;SystemEventsBroker;BrokerInfrastructure;CoreMessagingRegistrar;StateRepository;AppXSvc;"
+set "DEX_PROTECTED_SVCS=%DEX_PROTECTED_SVCS%ClipSVC;LicenseManager;camsvc;TokenBroker;wlidsvc;Themes;ShellHWDetection;DispBrokerDesktopSvc;TextInputManagementService;hidserv;Audiosrv;AudioEndpointBuilder;AudioSrv;BFE;mpssvc;WinDefend;WdNisSvc;Sense;SecurityHealthService;wscsvc;webthreatdefsvc;webthreatdefusersvc;SgrmBroker;AppIDSvc;Appinfo;Dhcp;Dnscache;NlaSvc;"
+set "DEX_PROTECTED_SVCS=%DEX_PROTECTED_SVCS%netprofm;nsi;Netman;NetSetupSvc;NcbService;Eaphost;Wcmsvc;WlanSvc;WinHttpAutoProxySvc;wuauserv;UsoSvc;BITS;DoSvc;WaaSMedicSvc;VSS;swprv;vds;BDESVC;EFS;NgcSvc;NgcCtnrSvc;WbioSrvc;SCardSvr;ScDeviceEnum;SCPolicySvc;NaturalAuthentication;W32Time;sppsvc;"
+exit /b
 
 :InitializeDexRuntime
 if defined DEX_TEST_ROOT (
@@ -14401,6 +14470,7 @@ if exist "%DEX_PROFILE_FILE%" set /p DEX_LAST_PROFILE=<"%DEX_PROFILE_FILE%"
 > "%DEX_LOG%" echo Dex Tweaks - Session %DEX_SESSION%
 >>"%DEX_LOG%" echo Started: %date% %time%
 call :BuildSearchCatalog
+call :DexProtectedServices
 call :LogEvent "INFO" "Runtime initialized"
 exit /b
 
@@ -14648,11 +14718,19 @@ call :LogEvent "REBOOT" "%~1"
 exit /b
 
 :RequireExpertMode
+rem Usage: call :RequireExpertMode "Warning" "SCOPE" MODULE
+rem   SCOPE lists what the operation changes, so only that has to be backed up.
+rem   NONE = nothing Dex can put back (deleted files, removed apps).
 echo.
 echo %red%EXPERT MODE - HIGH RISK ACTION%u%
 echo %~1
 echo The recommended profiles do not use this operation.
-echo A managed snapshot will be created if you continue.
+if /I "%~2"=="NONE" (
+    echo %yellow%Dex cannot undo this operation. Only a Windows Restore Point or your own%u%
+    echo %yellow%backup can, and neither brings back deleted personal data.%u%
+) else (
+    echo Dex saves the affected settings first and stops if that backup fails.
+)
 echo.
 call :DexChoice "YN" "Continue to the expert workflow? [Y/N]: " "/N"
 if errorlevel 2 (
@@ -14664,16 +14742,22 @@ if errorlevel 2 (
     call :LogEvent "CANCEL" "Expert action cancelled at final confirmation"
     exit /b 1
 )
-call :CreateManagedSnapshot "Before_Expert_Action"
-if errorlevel 1 (
-    echo %red%Expert workflow cancelled because the managed snapshot could not be created.%u%
-    call :LogEvent "BLOCKED" "Expert action refused without a managed snapshot"
-    pause
-    exit /b 1
+if /I not "%~2"=="NONE" (
+    call :DexGuard "%~3" "%~1" "%~2"
+    if errorlevel 1 exit /b 1
 )
-powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "try { Checkpoint-Computer -Description 'DexTweaks_Expert_%DEX_SESSION%' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; exit 0 } catch { exit 1 }" >nul 2>&1 <nul
-if errorlevel 1 (
+echo Creating a Windows Restore Point...
+if defined DEX_TEST_ROOT (ver >nul) else powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "try { Checkpoint-Computer -Description 'DexTweaks_Expert_%DEX_SESSION%' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningVariable w -WarningAction SilentlyContinue; if($w){exit 2}; exit 0 } catch { exit 1 }" >nul 2>&1 <nul
+if errorlevel 2 (
+    echo %yellow%Windows kept an existing Restore Point from the last 24 hours instead.%u%
+    call :LogEvent "WARN" "Expert action reuses a recent Restore Point"
+) else if errorlevel 1 (
+    echo %yellow%The Restore Point could not be created. Check System Protection.%u%
     call :LogEvent "WARN" "Expert action Restore Point could not be created"
+    if /I "%~2"=="NONE" (
+        call :DexChoice "YN" "Continue without any way back? [Y/N]: " "/N"
+        if errorlevel 2 exit /b 1
+    )
 ) else (
     call :LogEvent "BACKUP" "Expert action Restore Point created"
 )
@@ -14878,6 +14962,11 @@ call :LogEvent "QUEUE" "Profile %~1 prepared"
 exit /b
 
 :ReviewQueue
+call :DexEngine queue-check
+if not "!DEX_ERC!"=="0" (
+    pause
+    goto ProfilesCenter
+)
 call :SetupConsole
 call :DexHeader "Review: %DEX_SELECTED_PROFILE%"
 echo.
@@ -14888,7 +14977,8 @@ echo.
 echo  %grey%RISK   CHANGE%u%
 for /f "usebackq eol=# delims=" %%Q in ("%DEX_QUEUE%") do call :DescribeChange "%%Q"
 echo.
-echo  A managed snapshot will be created before changes are applied.
+echo  The current state of each setting is saved first. An action whose backup
+echo  fails is blocked; the others continue.
 echo  Security protection is never disabled by these recommended profiles.
 echo.
 call :DexRiskLegend
@@ -14909,7 +14999,6 @@ if errorlevel 1 (
             call :CaptureBenchmark "%DEX_BASELINE%" "BASELINE"
         )
     )
-    call :CreateManagedSnapshot "Before_%DEX_SELECTED_PROFILE%"
     call :ApplyQueue
     if defined DEX_BENCH_THIS_APPLY (
         call :CaptureBenchmark "%DEX_AFTER%" "CURRENT"
@@ -14973,13 +15062,31 @@ if /I "%~1"=="BGAPPS_OFF" call :DexChangeLine LOW "Restrict background applicati
 exit /b
 
 :ApplyQueue
+rem The engine validates the queue, captures every value, saves and re-reads the
+rem snapshot, applies, re-reads the result and classifies each action.
 set /a DEX_APPLY_OK=0
-set /a DEX_APPLY_FAIL=0
+set /a DEX_APPLY_SAME=0
+set /a DEX_APPLY_FAIL=1
+set /a DEX_APPLY_SKIP=0
+set "DEX_APPLY_REBOOT=0"
+del "%DEX_STATE_DIR%\queue_result.txt" >nul 2>&1
 echo.
 echo Applying queued changes...
-copy /y "%DEX_QUEUE%" "%DEX_STATE_DIR%\last_applied.queue" >nul 2>&1
-for /f "usebackq eol=# delims=" %%Q in ("%DEX_QUEUE%") do call :ApplyChange "%%Q"
+echo.
+call :DexEngine queue-apply
+for /f "usebackq tokens=1-5" %%A in ("%DEX_STATE_DIR%\queue_result.txt") do (
+    set /a DEX_APPLY_OK=%%A
+    set /a DEX_APPLY_SAME=%%B
+    set /a DEX_APPLY_FAIL=%%C
+    set /a DEX_APPLY_SKIP=%%D
+    set "DEX_APPLY_REBOOT=%%E"
+)
+if "!DEX_APPLY_REBOOT!"=="1" call :MarkRebootRequired "Managed profile applied"
+if !DEX_APPLY_FAIL! EQU 0 copy /y "%DEX_QUEUE%" "%DEX_STATE_DIR%\last_applied.queue" >nul 2>&1
+call :LogEvent "QUEUE" "%DEX_SELECTED_PROFILE%: !DEX_APPLY_OK! applied, !DEX_APPLY_SAME! already set, !DEX_APPLY_FAIL! failed, !DEX_APPLY_SKIP! not compatible"
 del "%DEX_QUEUE%" >nul 2>&1
+echo.
+pause
 exit /b
 
 :ExportManagedProfile
@@ -15029,173 +15136,6 @@ exit /b 0
 for %%C in (DEFENDER_ON UPDATES_ON SEARCH_ON SEARCH_OFF GM_ON HAGS_ON HAGS_OFF PWR_BAL PWR_HIGH VFX_AUTO VFX_PERF TELEMETRY_SAFE ADS_OFF ACTIVITY_OFF DELIVERY_OFF BGAPPS_OFF) do if /I "%~1"=="%%C" exit /b 0
 exit /b 1
 
-:ApplyChange
-set "DEX_CHANGE=%~1"
-set "DEX_CHANGE_OK=1"
-echo.
-echo [%DEX_CHANGE%] Applying...
-call :CheckChangeCompatibility "%DEX_CHANGE%" quiet
-if errorlevel 1 (
-    echo   Result: blocked because this Windows build does not support the action
-    set /a DEX_APPLY_FAIL+=1
-    call :LogEvent "BLOCKED" "Incompatible action %DEX_CHANGE% on !DEX_OS_NAME! build !_OS_BUILD_NUM!"
-    exit /b
-)
-if /I "%DEX_CHANGE%"=="DEFENDER_ON" (
-    powershell -NoProfile -NonInteractive -Command "try { Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableBlockAtFirstSeen $false -DisableIOAVProtection $false -DisableScriptScanning $false -MAPSReporting Advanced -ErrorAction Stop; Remove-MpPreference -ExclusionPath 'C:\Windows\Temp','C:\Windows\Prefetch','C:\Windows\SoftwareDistribution','%TEMP%' -ErrorAction SilentlyContinue; Remove-MpPreference -ExclusionProcess 'svchost.exe' -ErrorAction SilentlyContinue; exit 0 } catch { exit 1 }" >nul 2>&1 <nul
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if /I "%DEX_CHANGE%"=="UPDATES_ON" (
-    sc config wuauserv start= demand >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-    sc config BITS start= demand >nul 2>&1
-)
-if /I "%DEX_CHANGE%"=="SEARCH_ON" (
-    sc config WSearch start= delayed-auto >nul 2>&1
-    if errorlevel 1 sc config WSearch start= auto >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if /I "%DEX_CHANGE%"=="SEARCH_OFF" (
-    sc stop WSearch >nul 2>&1
-    sc config WSearch start= disabled >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if /I "%DEX_CHANGE%"=="GM_ON" (
-    reg add "HKCU\Software\Microsoft\GameBar" /v AllowAutoGameMode /t REG_DWORD /d 1 /f >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-    reg add "HKCU\System\GameConfigStore" /v GameDVR_Enabled /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR" /v AppCaptureEnabled /t REG_DWORD /d 0 /f >nul 2>&1
-)
-if /I "%DEX_CHANGE%"=="HAGS_ON" (
-    reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v HwSchMode /t REG_DWORD /d 2 /f >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-    call :MarkRebootRequired "HAGS setting changed"
-)
-if /I "%DEX_CHANGE%"=="HAGS_OFF" (
-    reg add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v HwSchMode /t REG_DWORD /d 1 /f >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-    call :MarkRebootRequired "HAGS setting changed"
-)
-if /I "%DEX_CHANGE%"=="PWR_BAL" (
-    powercfg /setactive SCHEME_BALANCED >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if /I "%DEX_CHANGE%"=="PWR_HIGH" (
-    powercfg /setactive SCHEME_MIN >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if /I "%DEX_CHANGE%"=="VFX_AUTO" (
-    reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" /v VisualFXSetting /t REG_DWORD /d 0 /f >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if /I "%DEX_CHANGE%"=="VFX_PERF" (
-    reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" /v VisualFXSetting /t REG_DWORD /d 2 /f >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if /I "%DEX_CHANGE%"=="TELEMETRY_SAFE" (
-    reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection" /v AllowTelemetry /t REG_DWORD /d 1 /f >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if /I "%DEX_CHANGE%"=="ADS_OFF" (
-    reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo" /v Enabled /t REG_DWORD /d 0 /f >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if /I "%DEX_CHANGE%"=="ACTIVITY_OFF" (
-    reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\System" /v EnableActivityFeed /t REG_DWORD /d 0 /f >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-    reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\System" /v PublishUserActivities /t REG_DWORD /d 0 /f >nul 2>&1
-    reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\System" /v UploadUserActivities /t REG_DWORD /d 0 /f >nul 2>&1
-)
-if /I "%DEX_CHANGE%"=="DELIVERY_OFF" (
-    reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization" /v DODownloadMode /t REG_DWORD /d 0 /f >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if /I "%DEX_CHANGE%"=="BGAPPS_OFF" (
-    reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications" /v GlobalUserDisabled /t REG_DWORD /d 1 /f >nul 2>&1
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if "%DEX_CHANGE_OK%"=="1" (
-    call :VerifyManagedChange "%DEX_CHANGE%"
-    if errorlevel 1 set "DEX_CHANGE_OK=0"
-)
-if "%DEX_CHANGE_OK%"=="1" (
-    echo   Result: applied and state verified
-    set /a DEX_APPLY_OK+=1
-    call :LogEvent "OK" "Applied %DEX_CHANGE%"
-) else (
-    echo   Result: failed or blocked
-    set /a DEX_APPLY_FAIL+=1
-    call :LogEvent "FAIL" "Could not apply %DEX_CHANGE%"
-)
-exit /b
-
-:VerifyManagedChange
-if /I "%~1"=="DEFENDER_ON" (
-    powershell -NoProfile -NonInteractive -Command "$s=Get-MpComputerStatus -ErrorAction SilentlyContinue;if($s.AntivirusEnabled -and $s.RealTimeProtectionEnabled){exit 0}else{exit 1}" >nul 2>&1 <nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="UPDATES_ON" (
-    powershell -NoProfile -NonInteractive -Command "$a=(Get-Service wuauserv -ErrorAction SilentlyContinue).StartType;$b=(Get-Service BITS -ErrorAction SilentlyContinue).StartType;if($a-ne'Disabled'-and$b-ne'Disabled'){exit 0}else{exit 1}" >nul 2>&1 <nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="SEARCH_ON" (
-    powershell -NoProfile -NonInteractive -Command "if((Get-Service WSearch -ErrorAction SilentlyContinue).StartType-ne'Disabled'){exit 0}else{exit 1}" >nul 2>&1 <nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="SEARCH_OFF" (
-    powershell -NoProfile -NonInteractive -Command "if((Get-Service WSearch -ErrorAction SilentlyContinue).StartType-eq'Disabled'){exit 0}else{exit 1}" >nul 2>&1 <nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="GM_ON" (
-    reg query "HKCU\Software\Microsoft\GameBar" /v AllowAutoGameMode 2>nul ^| findstr /I "0x1" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="HAGS_ON" (
-    reg query "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v HwSchMode 2>nul ^| findstr /I "0x2" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="HAGS_OFF" (
-    reg query "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v HwSchMode 2>nul ^| findstr /I "0x1" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="PWR_BAL" (
-    powercfg /getactivescheme 2>nul ^| findstr /I "381b4222-f694-41f0-9685-ff5bb260df2e" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="PWR_HIGH" (
-    powercfg /getactivescheme 2>nul ^| findstr /I "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="VFX_AUTO" (
-    reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" /v VisualFXSetting 2>nul ^| findstr /I "0x0" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="VFX_PERF" (
-    reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" /v VisualFXSetting 2>nul ^| findstr /I "0x2" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="TELEMETRY_SAFE" (
-    reg query "HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection" /v AllowTelemetry 2>nul ^| findstr /I "0x1" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="ADS_OFF" (
-    reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo" /v Enabled 2>nul ^| findstr /I "0x0" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="ACTIVITY_OFF" (
-    reg query "HKLM\SOFTWARE\Policies\Microsoft\Windows\System" /v EnableActivityFeed 2>nul ^| findstr /I "0x0" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="DELIVERY_OFF" (
-    reg query "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization" /v DODownloadMode 2>nul ^| findstr /I "0x0" >nul
-    exit /b !errorlevel!
-)
-if /I "%~1"=="BGAPPS_OFF" (
-    reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications" /v GlobalUserDisabled 2>nul ^| findstr /I "0x1" >nul
-    exit /b !errorlevel!
-)
-exit /b 1
-
 :ProfileComplete
 if %DEX_APPLY_FAIL% EQU 0 (
     set "DEX_LAST_PROFILE=%DEX_SELECTED_PROFILE%"
@@ -15207,10 +15147,13 @@ echo.
 echo %c%PROFILE RESULT%u%
 echo.
 echo  Profile: %DEX_SELECTED_PROFILE%
-echo  Successful actions: %DEX_APPLY_OK%
-echo  Failed actions: %DEX_APPLY_FAIL%
+echo  Applied and verified: %DEX_APPLY_OK%
+echo  Already configured: %DEX_APPLY_SAME%
+echo  Not compatible: %DEX_APPLY_SKIP%
+echo  Failed or partial: %DEX_APPLY_FAIL%
 echo  Reboot: %DEX_REBOOT_STATUS%
 echo.
+if %DEX_APPLY_FAIL% GTR 0 echo  %yellow%The profile is not marked as applied. Backup / Restore can undo the rest.%u%
 echo Full details: "%DEX_LOG%"
 echo.
 pause
@@ -15233,7 +15176,7 @@ call :DexRow 5 "High Performance power" "More heat and power draw" MOD
 call :DexRow 6 "Windows Search on" "Keep indexing available" LOW
 call :DexRow 7 "Windows Search off" "Disable the indexing service" MOD
 call :DexRow 8 "Restore Defender" "Enable and verify protection" LOW
-call :DexRow 9 "Restore latest snapshot" "Roll back managed settings" MOD
+call :DexRow 9 "Undo a change" "Put back the previous values" MOD
 call :DexRow A "Custom batch queue" "Queue several actions at once" NONE
 echo.
 call :DexRiskLegend
@@ -15246,8 +15189,9 @@ if "%DEX_CHANGE_CHOICE%"=="12" goto menu
 if "%DEX_CHANGE_CHOICE%"=="11" goto menu
 if "%DEX_CHANGE_CHOICE%"=="10" goto CustomQueueBuilder
 if "%DEX_CHANGE_CHOICE%"=="9" (
-    call :RestoreLatestManagedSnapshot
-    goto ChangeCenter
+    set "DEX_UNDO_MODULE="
+    set "DEX_UNDO_BACK=ChangeCenter"
+    goto UndoCenter
 )
 set "DEX_SELECTED_PROFILE=Custom"
 > "%DEX_QUEUE%" echo # Custom managed change
@@ -15262,8 +15206,9 @@ if "%DEX_CHANGE_CHOICE%"=="1" >>"%DEX_QUEUE%" echo GM_ON
 goto ReviewQueue
 
 :CollectManagedChangeState
-set "DEX_GM_STATE=Off"
-reg query "HKCU\Software\Microsoft\GameBar" /v AllowAutoGameMode 2>nul | findstr /I "0x1" >nul && set "DEX_GM_STATE=On"
+rem AutoGameModeEnabled is what Windows Settings writes; no value means on.
+set "DEX_GM_STATE=On"
+reg query "HKCU\Software\Microsoft\GameBar" /v AutoGameModeEnabled 2>nul | findstr /I "0x0" >nul && set "DEX_GM_STATE=Off"
 set "DEX_HAGS_STATE=Default"
 reg query "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v HwSchMode 2>nul | findstr /I "0x2" >nul && set "DEX_HAGS_STATE=On"
 reg query "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v HwSchMode 2>nul | findstr /I "0x1" >nul && set "DEX_HAGS_STATE=Off"
@@ -15312,116 +15257,132 @@ if "%DEX_QUEUE_CHOICE%"=="1" >>"%DEX_QUEUE%" echo GM_ON
 goto CustomQueueBuilderLoop
 
 :CreateManagedSnapshot
-set "DEX_SNAPSHOT_TAG=%~1"
-for /f "delims=" %%T in ('powershell -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss_fff" 2^>nul ^<nul') do set "DEX_SNAPSHOT_TIME=%%T"
-if not defined DEX_SNAPSHOT_TIME set "DEX_SNAPSHOT_TIME=%RANDOM%"
-set "DEX_SNAPSHOT=%DEX_BACKUPS%\Managed_%DEX_SNAPSHOT_TIME%"
-mkdir "%DEX_SNAPSHOT%" >nul 2>&1
-if errorlevel 1 (
-    call :LogEvent "FAIL" "Could not create managed snapshot folder"
+rem Usage: call :CreateManagedSnapshot "Tag"   captures every setting the
+rem profiles manage plus Defender preferences and the boot store. Parts that
+rem cannot be read make the snapshot PARTIAL, and it is labelled as such.
+set "DEX_SNAPSHOT="
+set "DEX_A1=%~1"
+set "DEX_A2=ALL"
+set "DEX_A3=MANUAL"
+set "DEX_A4=partial"
+call :DexEngine snapshot
+if not "!DEX_ERC!"=="0" if not "!DEX_ERC!"=="21" (
+    call :LogEvent "FAIL" "Managed snapshot could not be created"
     exit /b 1
 )
-reg export "HKCU\Software\Microsoft\GameBar" "%DEX_SNAPSHOT%\GameBar.reg" /y >nul 2>&1
-reg export "HKCU\System\GameConfigStore" "%DEX_SNAPSHOT%\GameConfigStore.reg" /y >nul 2>&1
-reg export "HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR" "%DEX_SNAPSHOT%\GameDVR.reg" /y >nul 2>&1
-reg export "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" "%DEX_SNAPSHOT%\GraphicsDrivers.reg" /y >nul 2>&1
-reg export "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" "%DEX_SNAPSHOT%\VisualEffects.reg" /y >nul 2>&1
-reg export "HKLM\SOFTWARE\Policies\Microsoft\Windows" "%DEX_SNAPSHOT%\WindowsPolicies.reg" /y >nul 2>&1
-reg export "HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo" "%DEX_SNAPSHOT%\AdvertisingInfo.reg" /y >nul 2>&1
-powercfg /getactivescheme > "%DEX_SNAPSHOT%\power.txt" 2>nul
-bcdedit /export "%DEX_SNAPSHOT%\bcd_store.bak" >nul 2>&1
-powershell -NoProfile -NonInteractive -Command "Get-MpPreference -ErrorAction SilentlyContinue | Select-Object DisableRealtimeMonitoring,DisableBehaviorMonitoring,DisableBlockAtFirstSeen,DisableIOAVProtection,DisableScriptScanning,MAPSReporting,SubmitSamplesConsent,ExclusionPath,ExclusionProcess | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath '%DEX_SNAPSHOT%\defender.json'" >nul 2>&1 <nul
-powershell -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object Name -in @('wuauserv','BITS','WSearch') | Select-Object Name,StartMode | Export-Csv -NoTypeInformation -Encoding UTF8 -LiteralPath '%DEX_SNAPSHOT%\services.csv'" >nul 2>&1 <nul
-> "%DEX_SNAPSHOT%\metadata.txt" echo Created=%date% %time%
->>"%DEX_SNAPSHOT%\metadata.txt" echo Tag=%DEX_SNAPSHOT_TAG%
-if not exist "%DEX_SNAPSHOT%\metadata.txt" (
-    call :LogEvent "FAIL" "Could not write managed snapshot metadata"
-    exit /b 1
-)
-> "%DEX_SNAPSHOT_FILE%" echo %DEX_SNAPSHOT%
-if not exist "%DEX_SNAPSHOT_FILE%" (
-    call :LogEvent "FAIL" "Could not register managed snapshot"
-    exit /b 1
-)
-call :LogEvent "BACKUP" "Managed snapshot created: %DEX_SNAPSHOT%"
-echo Managed snapshot created: "%DEX_SNAPSHOT%"
-echo ^(Covers Game Bar/DVR, HAGS, visual effects, a few privacy keys, power plan,
-echo  Defender preferences, BCD and wuauserv/BITS/WSearch startup type only.^)
+set /p DEX_SNAPSHOT=<"%DEX_SNAPSHOT_FILE%"
+call :LogEvent "BACKUP" "Managed snapshot created: !DEX_SNAPSHOT! code !DEX_ERC!"
 exit /b 0
 
 :RestoreLatestManagedSnapshot
-if not exist "%DEX_SNAPSHOT_FILE%" (
+call :DexPickLatestSnapshot
+if errorlevel 1 exit /b
+echo.
+echo Latest snapshot: "!DEX_RESTORE_PATH!"
+echo Only the settings captured in that snapshot are put back. A setting that was
+echo changed by something else afterwards is kept unless you choose to force it.
+call :DexChoice "YN" "Restore this managed snapshot? [Y/N]: " "/N"
+if errorlevel 2 exit /b
+call :DexRestoreSnapshot ""
+exit /b
+
+:DexPickLatestSnapshot
+set "DEX_RESTORE_PATH="
+if exist "%DEX_SNAPSHOT_FILE%" set /p DEX_RESTORE_PATH=<"%DEX_SNAPSHOT_FILE%"
+if not defined DEX_RESTORE_PATH (
     echo.
     echo No managed snapshot is registered.
     pause
-    exit /b
-)
-set "DEX_RESTORE_PATH="
-set /p DEX_RESTORE_PATH=<"%DEX_SNAPSHOT_FILE%"
-if not defined DEX_RESTORE_PATH (
-    echo Invalid snapshot state.
-    pause
-    exit /b
+    exit /b 1
 )
 call :ValidateManagedSnapshotPath
 if errorlevel 1 (
     echo Invalid snapshot path. Only managed backups inside the Dex backup folder are accepted.
     call :LogEvent "BLOCKED" "Managed snapshot path escaped the backup folder"
     pause
-    exit /b
+    exit /b 1
 )
 if not exist "!DEX_RESTORE_PATH!\metadata.txt" (
     echo Snapshot folder was not found: "!DEX_RESTORE_PATH!"
     pause
-    exit /b
+    exit /b 1
 )
+exit /b 0
+
+:DexRestoreSnapshot
+rem Usage: call :DexRestoreSnapshot "types"   empty = everything captured
 echo.
-echo Latest snapshot: "!DEX_RESTORE_PATH!"
-echo NOTE: this snapshot only covers Game Bar/DVR, HAGS, visual effects, a few
-echo telemetry/advertising keys, power plan, Defender preferences, BCD and the
-echo startup type of wuauserv/BITS/WSearch. It does NOT reverse Service Tweaks,
-echo Debloater, Network Tweaks, GPU/CPU tweaks or deleted files. For a full
-echo rollback use Windows System Restore or the Full Registry Backup instead.
-call :DexChoice "YN" "Restore this managed snapshot? [Y/N]: " "/N"
-if errorlevel 2 exit /b
-set /a DEX_RESTORE_FAIL=0
-call :ClearManagedValues
-for %%R in ("!DEX_RESTORE_PATH!\*.reg") do (
-    reg import "%%~fR" >nul 2>&1
-    if errorlevel 1 set /a DEX_RESTORE_FAIL+=1
-)
-if exist "!DEX_RESTORE_PATH!\services.csv" powershell -NoProfile -NonInteractive -Command "Import-Csv -LiteralPath '!DEX_RESTORE_PATH!\services.csv' | ForEach-Object { $mode=switch($_.StartMode){'Auto'{'Automatic'}'Manual'{'Manual'}'Disabled'{'Disabled'}default{'Manual'}}; Set-Service -Name $_.Name -StartupType $mode -ErrorAction SilentlyContinue }" >nul 2>&1 <nul
-if exist "!DEX_RESTORE_PATH!\defender.json" powershell -NoProfile -NonInteractive -Command "$p=Get-Content -LiteralPath '!DEX_RESTORE_PATH!\defender.json' -Raw | ConvertFrom-Json; Set-MpPreference -DisableRealtimeMonitoring $p.DisableRealtimeMonitoring -DisableBehaviorMonitoring $p.DisableBehaviorMonitoring -DisableBlockAtFirstSeen $p.DisableBlockAtFirstSeen -DisableIOAVProtection $p.DisableIOAVProtection -DisableScriptScanning $p.DisableScriptScanning -MAPSReporting $p.MAPSReporting -SubmitSamplesConsent $p.SubmitSamplesConsent -ErrorAction SilentlyContinue; foreach($x in @($p.ExclusionPath)){if($x){Add-MpPreference -ExclusionPath $x -ErrorAction SilentlyContinue}};foreach($x in @($p.ExclusionProcess)){if($x){Add-MpPreference -ExclusionProcess $x -ErrorAction SilentlyContinue}}" >nul 2>&1 <nul
-if exist "!DEX_RESTORE_PATH!\power.txt" for /f "delims=" %%G in ('powershell -NoProfile -NonInteractive -Command "$x=Get-Content -LiteralPath '!DEX_RESTORE_PATH!\power.txt' -Raw; if($x -match '[0-9a-fA-F-]{36}'){$matches[0]}" 2^>nul ^<nul') do powercfg /setactive %%G >nul 2>&1
-if exist "!DEX_RESTORE_PATH!\bcd_store.bak" (
-    bcdedit /import "!DEX_RESTORE_PATH!\bcd_store.bak" >nul 2>&1
-    if errorlevel 1 set /a DEX_RESTORE_FAIL+=1
-)
-call :MarkRebootRequired "Managed snapshot restored"
-if %DEX_RESTORE_FAIL% EQU 0 (
-    echo Snapshot restored. Restart Windows to complete the rollback.
-    call :LogEvent "RESTORE" "Managed snapshot restored"
-) else (
-    echo Snapshot restored with %DEX_RESTORE_FAIL% registry import error^(s^).
-    call :LogEvent "WARN" "Snapshot restore had %DEX_RESTORE_FAIL% error(s)"
-)
+set "DEX_A1=%~1"
+call :DexEngine restore
+call :DexAfterRestore
+if not "!DEX_ERC!"=="32" goto DexRestoreSnapshotEnd
+echo.
+call :DexChoice "YN" " Force the saved values over what was kept or failed? [Y/N]: " "/N"
+if errorlevel 2 goto DexRestoreSnapshotEnd
+echo.
+set "DEX_A1=%~1"
+set "DEX_A2=force"
+call :DexEngine restore
+call :DexAfterRestore
+:DexRestoreSnapshotEnd
+echo.
 pause
 exit /b
 
-:ClearManagedValues
-reg delete "HKCU\Software\Microsoft\GameBar" /v AllowAutoGameMode /f >nul 2>&1
-reg delete "HKCU\System\GameConfigStore" /v GameDVR_Enabled /f >nul 2>&1
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR" /v AppCaptureEnabled /f >nul 2>&1
-reg delete "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" /v HwSchMode /f >nul 2>&1
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" /v VisualFXSetting /f >nul 2>&1
-reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection" /v AllowTelemetry /f >nul 2>&1
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo" /v Enabled /f >nul 2>&1
-reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\System" /v EnableActivityFeed /f >nul 2>&1
-reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\System" /v PublishUserActivities /f >nul 2>&1
-reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\System" /v UploadUserActivities /f >nul 2>&1
-reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization" /v DODownloadMode /f >nul 2>&1
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications" /v GlobalUserDisabled /f >nul 2>&1
+:DexAfterRestore
+if "!DEX_ERC!"=="31" call :MarkRebootRequired "Managed snapshot restored"
+if "!DEX_ERC!"=="32" call :MarkRebootRequired "Managed snapshot partially restored"
 exit /b
+
+:UndoCenter
+rem DEX_UNDO_MODULE limits the list to one module; DEX_UNDO_BACK is the caller.
+if not defined DEX_UNDO_BACK set "DEX_UNDO_BACK=BackupManager"
+call :SetupConsole
+call :DexHeader "Undo a change"
+echo.
+set "DEX_A1=!DEX_UNDO_MODULE!"
+call :DexEngine changes
+echo.
+echo  %grey%Undo puts back the values from before that change. Newest first.%u%
+call :DexFooter 0HCX A "Undo everything in this list"
+call :DexAsk "Number to undo"
+if not defined DEX_PICK goto UndoCenterBack
+if /I "!DEX_PICK!"=="0" goto UndoCenterBack
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+echo.
+if /I "!DEX_PICK!"=="A" goto UndoCenterAll
+set "DEX_UNDO_PICK=!DEX_PICK!"
+set "DEX_A1=!DEX_UNDO_PICK!"
+call :DexEngine undo
+call :DexAfterRestore
+if not "!DEX_ERC!"=="32" goto UndoCenterDone
+echo.
+call :DexChoice "YN" " Force the original values over later external changes? [Y/N]: " "/N"
+if errorlevel 2 goto UndoCenterDone
+echo.
+set "DEX_A1=!DEX_UNDO_PICK!"
+set "DEX_A2=force"
+call :DexEngine undo
+call :DexAfterRestore
+goto UndoCenterDone
+:UndoCenterAll
+call :DexChoice "YN" " Undo every change in this list? [Y/N]: " "/N"
+if errorlevel 2 goto UndoCenter
+echo.
+set "DEX_A1=!DEX_UNDO_MODULE!"
+call :DexEngine undo-all
+call :DexAfterRestore
+:UndoCenterDone
+echo.
+pause
+goto UndoCenter
+:UndoCenterBack
+set "DEX_UNDO_MODULE="
+set "_dxub=!DEX_UNDO_BACK!"
+set "DEX_UNDO_BACK="
+goto !_dxub!
 
 :BackupManager
 call :SetupConsole
@@ -15436,14 +15397,20 @@ call :DexRow 5 "List Dex backups" "Snapshots and registry backups" NONE
 call :DexRow 6 "Windows System Restore" "Opens rstrui.exe" NONE
 call :DexRow 7 "Selective restore" "Restore one module" MOD
 call :DexRow 8 "Older managed snapshot" "Pick a snapshot to restore" MOD
+call :DexRow 9 "Undo individual changes" "Exact undo, one change at a time" MOD
 echo.
 call :DexRiskLegend
 call :DexFooter
-call :DexChoice "123456780HCX" " %grey%Choose an option%u% %c%%DEX_ARROW%%u% " "/N"
-if errorlevel 12 goto Destruct
-if errorlevel 11 goto GlobalSearch
+call :DexChoice "1234567890HCX" " %grey%Choose an option%u% %c%%DEX_ARROW%%u% " "/N"
+if errorlevel 13 goto Destruct
+if errorlevel 12 goto GlobalSearch
+if errorlevel 11 goto menu
 if errorlevel 10 goto menu
-if errorlevel 9 goto menu
+if errorlevel 9 (
+    set "DEX_UNDO_MODULE="
+    set "DEX_UNDO_BACK=BackupManager"
+    goto UndoCenter
+)
 if errorlevel 8 (
     call :ChooseManagedSnapshot
     goto BackupManager
@@ -15510,33 +15477,16 @@ pause
 exit /b 0
 
 :SelectiveRestoreLatest
-if not exist "%DEX_SNAPSHOT_FILE%" (
-    echo No managed snapshot is registered.
-    pause
-    exit /b
-)
-set "DEX_RESTORE_PATH="
-set /p DEX_RESTORE_PATH=<"%DEX_SNAPSHOT_FILE%"
-call :ValidateManagedSnapshotPath
-if errorlevel 1 (
-    echo Invalid snapshot path.
-    call :LogEvent "BLOCKED" "Selective restore snapshot path escaped the backup folder"
-    pause
-    exit /b
-)
-if not exist "!DEX_RESTORE_PATH!\metadata.txt" (
-    echo Snapshot folder was not found.
-    pause
-    exit /b
-)
+call :DexPickLatestSnapshot
+if errorlevel 1 exit /b
 call :SetupConsole
 call :DexHeader "Selective Restore"
 echo.
 echo  %grey%Snapshot%u% "!DEX_RESTORE_PATH!"
 echo.
 call :DexTableHead "MODULE"
-call :DexRow 1 "Managed registry settings" "Policies and settings Dex manages" MOD
-call :DexRow 2 "Update and Search startup" "Service startup types" MOD
+call :DexRow 1 "Registry settings" "Every captured registry value" MOD
+call :DexRow 2 "Service startup" "Captured service startup types" MOD
 call :DexRow 3 "Power plan" "Active power scheme" LOW
 call :DexRow 4 "Defender preferences" "Defender settings in the snapshot" MOD
 call :DexRow 5 "Boot configuration (BCD)" "Boot settings, needs restart" CRIT
@@ -15548,55 +15498,13 @@ set "DEX_RESTORE_MODULE=%errorlevel%"
 if "%DEX_RESTORE_MODULE%"=="6" exit /b
 call :DexChoice "YN" "Restore the selected module? [Y/N]: " "/N"
 if errorlevel 2 exit /b
-if "%DEX_RESTORE_MODULE%"=="1" call :RestoreSnapshotRegistry
-if "%DEX_RESTORE_MODULE%"=="2" call :RestoreSnapshotServices
-if "%DEX_RESTORE_MODULE%"=="3" call :RestoreSnapshotPower
-if "%DEX_RESTORE_MODULE%"=="4" call :RestoreSnapshotDefender
-if "%DEX_RESTORE_MODULE%"=="5" call :RestoreSnapshotBcd
-if errorlevel 1 (
-    echo Module restore failed or its backup file was unavailable.
-    call :LogEvent "FAIL" "Selective snapshot restore module %DEX_RESTORE_MODULE%"
-) else (
-    echo Selected module restored successfully.
-    call :MarkRebootRequired "Selective snapshot restore completed"
-    call :LogEvent "RESTORE" "Selective snapshot restore module %DEX_RESTORE_MODULE%"
-)
-pause
+set "DEX_RESTORE_TYPE=reg"
+if "%DEX_RESTORE_MODULE%"=="2" set "DEX_RESTORE_TYPE=svc"
+if "%DEX_RESTORE_MODULE%"=="3" set "DEX_RESTORE_TYPE=power"
+if "%DEX_RESTORE_MODULE%"=="4" set "DEX_RESTORE_TYPE=mp"
+if "%DEX_RESTORE_MODULE%"=="5" set "DEX_RESTORE_TYPE=bcd"
+call :DexRestoreSnapshot "!DEX_RESTORE_TYPE!"
 exit /b
-
-:RestoreSnapshotRegistry
-call :ClearManagedValues
-set "DEX_MODULE_FOUND=0"
-for %%R in ("!DEX_RESTORE_PATH!\*.reg") do if exist "%%~fR" (
-    set "DEX_MODULE_FOUND=1"
-    reg import "%%~fR" >nul 2>&1
-    if errorlevel 1 exit /b 1
-)
-if "%DEX_MODULE_FOUND%"=="0" exit /b 1
-exit /b 0
-
-:RestoreSnapshotServices
-if not exist "!DEX_RESTORE_PATH!\services.csv" exit /b 1
-powershell -NoProfile -NonInteractive -Command "Import-Csv -LiteralPath '!DEX_RESTORE_PATH!\services.csv' | ForEach-Object { $mode=switch($_.StartMode){'Auto'{'Automatic'}'Manual'{'Manual'}'Disabled'{'Disabled'}default{'Manual'}}; Set-Service -Name $_.Name -StartupType $mode -ErrorAction Stop }" >nul 2>&1 <nul
-exit /b %errorlevel%
-
-:RestoreSnapshotPower
-if not exist "!DEX_RESTORE_PATH!\power.txt" exit /b 1
-set "DEX_POWER_GUID="
-for /f "delims=" %%G in ('powershell -NoProfile -NonInteractive -Command "$x=Get-Content -LiteralPath '!DEX_RESTORE_PATH!\power.txt' -Raw; if($x -match '[0-9a-fA-F-]{36}'){$matches[0]}" 2^>nul ^<nul') do set "DEX_POWER_GUID=%%G"
-if not defined DEX_POWER_GUID exit /b 1
-powercfg /setactive %DEX_POWER_GUID% >nul 2>&1
-exit /b %errorlevel%
-
-:RestoreSnapshotDefender
-if not exist "!DEX_RESTORE_PATH!\defender.json" exit /b 1
-powershell -NoProfile -NonInteractive -Command "$p=Get-Content -LiteralPath '!DEX_RESTORE_PATH!\defender.json' -Raw | ConvertFrom-Json; Set-MpPreference -DisableRealtimeMonitoring $p.DisableRealtimeMonitoring -DisableBehaviorMonitoring $p.DisableBehaviorMonitoring -DisableBlockAtFirstSeen $p.DisableBlockAtFirstSeen -DisableIOAVProtection $p.DisableIOAVProtection -DisableScriptScanning $p.DisableScriptScanning -MAPSReporting $p.MAPSReporting -SubmitSamplesConsent $p.SubmitSamplesConsent -ErrorAction Stop; foreach($x in @($p.ExclusionPath)){if($x){Add-MpPreference -ExclusionPath $x -ErrorAction SilentlyContinue}};foreach($x in @($p.ExclusionProcess)){if($x){Add-MpPreference -ExclusionProcess $x -ErrorAction SilentlyContinue}}" >nul 2>&1 <nul
-exit /b %errorlevel%
-
-:RestoreSnapshotBcd
-if not exist "!DEX_RESTORE_PATH!\bcd_store.bak" exit /b 1
-bcdedit /import "!DEX_RESTORE_PATH!\bcd_store.bak" >nul 2>&1
-exit /b %errorlevel%
 
 :CreateWindowsRestorePoint
 echo.
@@ -15695,13 +15603,15 @@ call :DexRow 2 "Full Windows repair" "DISM and SFC repair, 15-30+ min" NONE
 call :DexRow 3 "Storage health report" "Disks and volumes, health, space" NONE
 call :DexRow 4 "Critical event report" "System log errors, last 7 days" NONE
 call :DexRow 5 "Security status audit" "Defender, firewall, TPM and more" NONE
+call :DexRow 6 "Windows Repair Center" "Update, clock, Store, Explorer" LOW
 echo.
 call :DexFooter
-call :DexChoice "123450HCX" " %grey%Choose an option%u% %c%%DEX_ARROW%%u% " "/N"
-if errorlevel 9 goto Destruct
-if errorlevel 8 goto GlobalSearch
+call :DexChoice "1234560HCX" " %grey%Choose an option%u% %c%%DEX_ARROW%%u% " "/N"
+if errorlevel 10 goto Destruct
+if errorlevel 9 goto GlobalSearch
+if errorlevel 8 goto menu
 if errorlevel 7 goto menu
-if errorlevel 6 goto menu
+if errorlevel 6 goto RepairCenter
 if errorlevel 5 (
     call :SecurityAudit
     goto HealthCenter
@@ -15723,6 +15633,117 @@ if errorlevel 1 (
     goto HealthCenter
 )
 goto HealthCenter
+
+:RepairCenter
+call :SetupConsole
+call :DexHeader "Windows Repair Center"
+echo.
+echo  %grey%Each item is checked and repaired alone. Nothing runs by itself.%u%
+echo.
+call :DexTableHead "AREA"
+call :DexRow 1 "Windows Update" "Services, policies, failures" LOW
+call :DexRow 2 "Clock" "Time service and server" LOW
+call :DexRow 3 "Explorer" "Shell, sign-in and crashes" LOW
+call :DexRow 4 "Notifications" "Service and settings" LOW
+call :DexRow 5 "Microsoft Store" "App, services and policies" LOW
+call :DexRow 6 "Visual settings" "Animations, fonts, transparency" LOW
+call :DexRow 7 "System files" "DISM and SFC, read-only check" NONE
+call :DexRiskLegend
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto HealthCenter
+if "!DEX_PICK!"=="0" goto HealthCenter
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=REPAIR"
+    set "DEX_UNDO_BACK=RepairCenter"
+    goto UndoCenter
+)
+if "!DEX_PICK!"=="1" (
+    set "DEX_REP=update"
+    goto RepairItem
+)
+if "!DEX_PICK!"=="2" (
+    set "DEX_REP=time"
+    goto RepairItem
+)
+if "!DEX_PICK!"=="3" (
+    set "DEX_REP=explorer"
+    goto RepairItem
+)
+if "!DEX_PICK!"=="4" (
+    set "DEX_REP=notify"
+    goto RepairItem
+)
+if "!DEX_PICK!"=="5" (
+    set "DEX_REP=store"
+    goto RepairItem
+)
+if "!DEX_PICK!"=="6" (
+    set "DEX_REP=visual"
+    goto RepairItem
+)
+if "!DEX_PICK!"=="7" (
+    call :QuickHealthCheck
+    goto RepairCenter
+)
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto RepairCenter
+
+:RepairItem
+call :SetupConsole
+call :DexHeader "Windows Repair Center"
+echo.
+set "DEX_A1=!DEX_REP!"
+call :DexEngine repair-show
+echo.
+set "DEX_REP_ACT="
+if "!DEX_REP!"=="update" set "DEX_REP_ACT=update-cache"
+if "!DEX_REP!"=="time" set "DEX_REP_ACT=time-sync"
+if "!DEX_REP!"=="explorer" set "DEX_REP_ACT=explorer-restart"
+if "!DEX_REP!"=="store" set "DEX_REP_ACT=store-reset"
+call :DexTableHead "REPAIR"
+if not "!DEX_REP!"=="explorer" call :DexRow 1 "Repair settings" "Shows the changes first, undo" LOW
+if "!DEX_REP!"=="update" call :DexRow 2 "Fresh download folder" "Keeps the old one, renamed" MOD
+if "!DEX_REP!"=="time" call :DexRow 2 "Synchronize now" "Asks the time server once" LOW
+if "!DEX_REP!"=="explorer" call :DexRow 2 "Restart Explorer" "Taskbar reloads, windows close" LOW
+if "!DEX_REP!"=="store" call :DexRow 2 "Clear the Store cache" "Windows tool, keeps your apps" LOW
+call :DexFooter 0HCX U "Undo a change"
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto RepairCenter
+if "!DEX_PICK!"=="0" goto RepairCenter
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if /I "!DEX_PICK!"=="U" (
+    set "DEX_UNDO_MODULE=REPAIR"
+    set "DEX_UNDO_BACK=RepairItem"
+    goto UndoCenter
+)
+if "!DEX_PICK!"=="1" (
+    if "!DEX_REP!"=="explorer" goto RepairItem
+    echo.
+    set "DEX_A1=!DEX_REP!"
+    call :DexEngine repair-plan
+    call :DexRunPlan
+    goto RepairItem
+)
+if "!DEX_PICK!"=="2" if defined DEX_REP_ACT goto RepairAction
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto RepairItem
+
+:RepairAction
+echo.
+call :DexChoice "YN" " Run this repair now? It cannot be undone by Dex. [Y/N]: " "/N"
+if errorlevel 2 goto RepairItem
+echo.
+set "DEX_A1=!DEX_REP_ACT!"
+call :DexEngine repair-run
+echo.
+pause
+goto RepairItem
 
 :QuickHealthCheck
 set "DEX_HEALTH_REPORT=%DEX_REPORTS%\Health_%DEX_SESSION%.txt"
@@ -15791,81 +15812,77 @@ call :SetupConsole
 call :DexHeader "Benchmark"
 echo.
 call :DexTableHead "STEP"
-call :DexRow 1 "Capture baseline" "Measure before a change" NONE
-call :DexRow 2 "Capture current result" "Measure after a change" NONE
-call :DexRow 3 "Compare results" "Baseline against current" NONE
-call :DexRow 4 "View raw measurements" "Latest captured values" NONE
+call :DexRow 1 "Settings of this PC" "Power, GPU, memory, display" NONE
+call :DexRow 2 "Capture baseline" "60 samples, before a change" NONE
+call :DexRow 3 "Capture current result" "60 samples, after a change" NONE
+call :DexRow 4 "Compare results" "Baseline against current" NONE
+call :DexRow 5 "Export" "Latest measurement, JSON and CSV" NONE
+call :DexRow 6 "How to measure games" "FPS, frametime and latency" NONE
 echo.
-call :DexFooter
-call :DexChoice "12340HCX" " %grey%Choose an option%u% %c%%DEX_ARROW%%u% " "/N"
-if errorlevel 8 goto Destruct
-if errorlevel 7 goto GlobalSearch
-if errorlevel 6 goto menu
-if errorlevel 5 goto menu
-if errorlevel 4 (
-    call :ViewBenchmarkFiles
+echo  %grey%These are indirect indicators of the system. They are not FPS.%u%
+call :DexFooter 0HCX
+call :DexAsk "Choose an option"
+if not defined DEX_PICK goto menu
+if "!DEX_PICK!"=="0" goto menu
+if /I "!DEX_PICK!"=="H" goto menu
+if /I "!DEX_PICK!"=="C" goto GlobalSearch
+if /I "!DEX_PICK!"=="X" goto Destruct
+if "!DEX_PICK!"=="1" (
+    call :DexShow perf-admin
     goto BenchmarkCenter
 )
-if errorlevel 3 (
-    call :CompareBenchmarks
+if "!DEX_PICK!"=="2" (
+    call :DexShow perf-run benchmark before long
     goto BenchmarkCenter
 )
-if errorlevel 2 (
-    call :CaptureBenchmark "%DEX_AFTER%" "CURRENT"
+if "!DEX_PICK!"=="3" (
+    call :DexShow perf-run benchmark after long
     goto BenchmarkCenter
 )
-if errorlevel 1 (
-    call :CaptureBenchmark "%DEX_BASELINE%" "BASELINE"
+if "!DEX_PICK!"=="4" (
+    call :DexShow perf-compare benchmark
     goto BenchmarkCenter
 )
+if "!DEX_PICK!"=="5" (
+    call :DexShow perf-export benchmark
+    goto BenchmarkCenter
+)
+if "!DEX_PICK!"=="6" goto BenchmarkGames
+set "DEX_NOTE=Invalid option. Use a key from the list, or 0, H, C or X."
+goto BenchmarkCenter
+
+:BenchmarkGames
+call :SetupConsole
+call :DexHeader "How to measure games"
+echo.
+echo  A batch file cannot measure a game, so Dex never shows FPS, frametime, 1%% low
+echo  or latency. Use one of these tools, from their official pages:
+echo.
+echo  %c%CapFrameX%u% or %c%PresentMon%u%   FPS, frametime and 1%% low
+echo  %c%NVIDIA FrameView%u%          the same, plus GPU power
+echo  %c%LatencyMon%u%                DPC and interrupt time of each driver
+echo  %c%NVIDIA Reflex Analyzer%u%    click to screen, with a supported monitor
+echo.
+echo  1. Choose a scene that always plays the same, such as a built-in benchmark.
+echo  2. Run it three times for 60 seconds, and write down the three results.
+echo  3. Change one thing only. Restart if Dex asks for it.
+echo  4. Run it three times again.
+echo  5. If the new results are inside the spread of the old ones, nothing changed.
+echo.
+pause
 goto BenchmarkCenter
 
 :CaptureBenchmark
-echo.
-echo Capturing %~2 measurements...
-powershell -NoProfile -NonInteractive -Command "$os=Get-CimInstance Win32_OperatingSystem; $cpu=Get-CimInstance Win32_Processor | Select-Object -First 1; $p=Get-Process; $svc=Get-Service; $sys=Get-CimInstance Win32_PerfFormattedData_PerfOS_System -ErrorAction SilentlyContinue; $boot=[math]::Round(((Get-Date)-$os.LastBootUpTime).TotalMinutes,2); @('Label=%~2',('Captured='+(Get-Date -Format s)),('ProcessCount='+$p.Count),('RunningServices='+@($svc|Where-Object Status -eq Running).Count),('FreeMemoryMB='+[math]::Round($os.FreePhysicalMemory/1024,0)),('TotalMemoryMB='+[math]::Round($os.TotalVisibleMemorySize/1024,0)),('CpuLoadPercent='+$cpu.LoadPercentage),('UptimeMinutes='+$boot),('SystemDriveFreeGB='+[math]::Round((Get-PSDrive $env:SystemDrive.Substring(0,1)).Free/1GB,2))) | Set-Content -Encoding ASCII -LiteralPath '%~1'" <nul
-if errorlevel 1 (
-    echo Measurement failed.
-    call :LogEvent "FAIL" "Benchmark capture %~2 failed"
-) else (
-    echo Saved to: "%~1"
-    call :LogEvent "BENCH" "Benchmark %~2 captured"
-)
-pause
+rem Used by the profiles. %~2 is BASELINE or CURRENT.
+set "_dxbs=after"
+if /I "%~2"=="BASELINE" set "_dxbs=before"
+call :DexShow perf-run benchmark !_dxbs!
+call :LogEvent "BENCH" "Benchmark %~2 captured, code !DEX_ERC!"
 exit /b
 
 :CompareBenchmarks
-if not exist "%DEX_BASELINE%" (
-    echo Capture a baseline first.
-    pause
-    exit /b
-)
-if not exist "%DEX_AFTER%" (
-    echo Capture the current result first.
-    pause
-    exit /b
-)
-echo.
-powershell -NoProfile -NonInteractive -Command "$a=@{};$b=@{};Get-Content -LiteralPath '%DEX_BASELINE%'|ForEach-Object{if($_ -match '^([^=]+)=(.*)$'){$a[$matches[1]]=$matches[2]}};Get-Content -LiteralPath '%DEX_AFTER%'|ForEach-Object{if($_ -match '^([^=]+)=(.*)$'){$b[$matches[1]]=$matches[2]}}; 'Metric                 Baseline       Current        Delta'; '------------------------------------------------------------'; foreach($k in @('ProcessCount','RunningServices','FreeMemoryMB','CpuLoadPercent','SystemDriveFreeGB')){$x=[double]$a[$k];$y=[double]$b[$k];'{0,-22}{1,-15}{2,-15}{3}' -f $k,$x,$y,[math]::Round($y-$x,2)}" <nul
-echo.
-echo Measurements are snapshots, not guaranteed FPS or latency gains.
+call :DexShow perf-compare benchmark
 call :LogEvent "BENCH" "Benchmark comparison viewed"
-pause
-exit /b
-
-:ViewBenchmarkFiles
-echo.
-if exist "%DEX_BASELINE%" (
-    echo --- BASELINE ---
-    type "%DEX_BASELINE%"
-) else echo No baseline captured.
-echo.
-if exist "%DEX_AFTER%" (
-    echo --- CURRENT ---
-    type "%DEX_AFTER%"
-) else echo No current result captured.
-echo.
-pause
 exit /b
 
 :BuildSearchCatalog
@@ -15882,6 +15899,19 @@ exit /b
 >>"%DEX_CATALOG%" echo BENCH Benchmark - baseline and current comparison
 >>"%DEX_CATALOG%" echo LOG History - session logs and exports
 >>"%DEX_CATALOG%" echo RESTART Restart - pending state, schedule and cancel
+>>"%DEX_CATALOG%" echo SVC Live Service Auditor - services, processes, telemetry, OEM, undo
+>>"%DEX_CATALOG%" echo NET Adapter Tuning - interrupt moderation, EEE, LSO, RSS, offload, latency
+>>"%DEX_CATALOG%" echo GPU Display and MPO Lab - HAGS, Game Mode, MPO, fullscreen, ULPS
+>>"%DEX_CATALOG%" echo SHADER Shader Cache Manager - NVIDIA, AMD, Intel, DirectX, Steam
+>>"%DEX_CATALOG%" echo AUDIO Audio Center - Realtek, effects, power saving, services
+>>"%DEX_CATALOG%" echo DRV Driver Center - versions, problems, report, official updates
+>>"%DEX_CATALOG%" echo DPC DPC and Latency Center - DPC, interrupts, compare, export
+>>"%DEX_CATALOG%" echo IRQ Interrupt Lab - MSI, affinity, priority, one device at a time
+>>"%DEX_CATALOG%" echo GAME Game Boosters - Valorant, CS2, Fortnite, Warzone, Minecraft, Roblox
+>>"%DEX_CATALOG%" echo START Startup Manager - programs that open with Windows
+>>"%DEX_CATALOG%" echo DNS DNS and Hosts Protection - Cloudflare, Google, Quad9, AdGuard, block
+>>"%DEX_CATALOG%" echo REPAIR Windows Repair Center - Update, clock, Explorer, notifications, Store
+>>"%DEX_CATALOG%" echo UNDO Undo a change - every change Dex recorded, one by one
 exit /b
 
 :GlobalSearch
@@ -15928,6 +15958,23 @@ if /I "!DEX_SEARCH_CODE!"=="HEALTH" goto HealthCenter
 if /I "!DEX_SEARCH_CODE!"=="BENCH" goto BenchmarkCenter
 if /I "!DEX_SEARCH_CODE!"=="LOG" goto HistoryCenter
 if /I "!DEX_SEARCH_CODE!"=="RESTART" goto RestartCenter
+if /I "!DEX_SEARCH_CODE!"=="SVC" goto ServiceAuditor
+if /I "!DEX_SEARCH_CODE!"=="NET" goto AdapterTuning
+if /I "!DEX_SEARCH_CODE!"=="GPU" goto DisplayLab
+if /I "!DEX_SEARCH_CODE!"=="SHADER" goto ShaderCache
+if /I "!DEX_SEARCH_CODE!"=="AUDIO" goto AudioOptimization
+if /I "!DEX_SEARCH_CODE!"=="DRV" goto DriverCenter
+if /I "!DEX_SEARCH_CODE!"=="DPC" goto LatencyCenter
+if /I "!DEX_SEARCH_CODE!"=="IRQ" goto InterruptSchedulingLab
+if /I "!DEX_SEARCH_CODE!"=="GAME" goto Boosters
+if /I "!DEX_SEARCH_CODE!"=="START" goto StartupManager
+if /I "!DEX_SEARCH_CODE!"=="DNS" goto DnsHosts
+if /I "!DEX_SEARCH_CODE!"=="REPAIR" goto RepairCenter
+if /I "!DEX_SEARCH_CODE!"=="UNDO" (
+    set "DEX_UNDO_MODULE="
+    set "DEX_UNDO_BACK=BackupManager"
+    goto UndoCenter
+)
 set "DEX_NOTE=Invalid code. Type the code shown at the start of a result."
 goto GlobalSearch
 
@@ -15942,13 +15989,21 @@ call :DexRow 1 "View current session log" "Everything logged this session" NONE
 call :DexRow 2 "List session logs" "All logs, newest first" NONE
 call :DexRow 3 "Export current log" "Copy it to the Desktop" NONE
 call :DexRow 4 "Clear old logs" "Keeps the current session" NONE
+call :DexRow 5 "Change history" "Last 30 changes and their result" NONE
 echo.
 call :DexFooter
-call :DexChoice "12340HCX" " %grey%Choose an option%u% %c%%DEX_ARROW%%u% " "/N"
-if errorlevel 8 goto Destruct
-if errorlevel 7 goto GlobalSearch
+call :DexChoice "123450HCX" " %grey%Choose an option%u% %c%%DEX_ARROW%%u% " "/N"
+if errorlevel 9 goto Destruct
+if errorlevel 8 goto GlobalSearch
+if errorlevel 7 goto menu
 if errorlevel 6 goto menu
-if errorlevel 5 goto menu
+if errorlevel 5 (
+    echo.
+    call :DexEngine history
+    echo.
+    pause
+    goto HistoryCenter
+)
 if errorlevel 4 (
     call :ClearOldLogs
     goto HistoryCenter
@@ -16035,3 +16090,3133 @@ echo %u%Github: %c%https://github.com/mxndex7
 call :DexSleep 5
 endlocal
 exit
+
+#DEX-ENGINE-BEGIN
+# =============================================================================
+# Dex Tweaks engine (Windows PowerShell 5.1). Everything from the marker above
+# to the end marker is data for cmd.exe: the batch part never runs past
+# :Destruct. :DexEngine loads this text and runs one verb per call.
+#
+# Every managed write goes through the same path:
+#   plan -> capture -> save and re-read the snapshot -> write -> re-read -> classify
+# Nothing is written when the state it would change could not be captured.
+# =============================================================================
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+# PowerShell 5.1 writes arrays as {value,Count} in JSON while this type data exists.
+Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue
+$Arg1 = [string]$env:DEX_A1
+$Arg2 = [string]$env:DEX_A2
+$Arg3 = [string]$env:DEX_A3
+$Arg4 = [string]$env:DEX_A4
+$StateDir = [string]$env:DEX_STATE_DIR
+$BackupDir = [string]$env:DEX_BACKUPS
+$ReportDir = [string]$env:DEX_REPORTS
+$Build = 0
+[void][int]::TryParse([string]$env:_OS_BUILD_NUM, [ref]$Build)
+
+# Result codes shared with :DexReport in the batch part.
+$RcText = @{
+    0 = 'Applied and verified'; 10 = 'Applied, waiting for restart'; 11 = 'Already configured'
+    12 = 'Not compatible'; 13 = 'Skipped'; 20 = 'Failed, nothing was changed'; 21 = 'Partially applied'
+    22 = 'Blocked, the required backup failed'; 30 = 'Restored'; 31 = 'Restored, waiting for restart'
+    32 = 'Partially restored'; 33 = 'Restore failed'; 40 = 'Plan ready'; 41 = 'Plan ready, expert confirmation'
+    50 = 'Invalid selection'; 60 = 'Report ready'
+}
+$script:RC = 0
+$script:Mock = $null
+$script:MockFile = [string]$env:DEX_MOCK_FILE
+$script:HiveKey = $null
+
+# ---- console helpers --------------------------------------------------------
+$cA = [string]$env:c; $cU = [string]$env:u; $cG = [string]$env:grey
+$cOk = [string]$env:sok; $cWn = [string]$env:swn; $cBad = [string]$env:scr; $cEx = [string]$env:violet
+function Say([string]$Text = '') { [Console]::WriteLine(' ' + $Text) }
+function Note([string]$Text) { [Console]::WriteLine(' ' + $cG + $Text + $cU) }
+function Cut([string]$Text, [int]$Width) {
+    $t = ([string]$Text) -replace '[\r\n\t]+', ' '
+    if ($t.Length -ge $Width) { return $t.Substring(0, $Width - 2) + '. ' }
+    return $t.PadRight($Width)
+}
+function RiskTag([string]$Risk, [bool]$Exp = $false) {
+    $b = [Environment]::GetEnvironmentVariable('bd' + $Risk)
+    if (-not $b) { $b = '[' + $Risk + ']' }
+    if ($Exp) { $b = $b + $cEx + ' EXP' + $cU }
+    return $b
+}
+function ColorFor([int]$Code) {
+    if ($Code -in 0, 11, 30, 60) { return $cOk }
+    if ($Code -in 10, 12, 13, 31, 32, 21) { return $cWn }
+    if ($Code -in 40, 41) { return $cA }
+    return $cBad
+}
+function Finish([int]$Code, [string]$Detail = '') {
+    $script:RC = $Code
+    Say ((ColorFor $Code) + 'Result: ' + $RcText[$Code] + $cU + $(if ($Detail) { ' - ' + $Detail } else { '' }))
+}
+
+# ---- files ------------------------------------------------------------------
+$Utf8 = New-Object System.Text.UTF8Encoding($false)
+function Write-TextSafe([string]$Path, [string]$Text) {
+    $tmp = $Path + '.tmp'
+    [IO.File]::WriteAllText($tmp, $Text, $Utf8)
+    if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) }
+    [IO.File]::Move($tmp, $Path)
+}
+function Read-Json([string]$Path) { return ([IO.File]::ReadAllText($Path, $Utf8) | ConvertFrom-Json) }
+function Get-Sha([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($Path)))).Replace('-', '') } finally { $sha.Dispose() }
+}
+function Add-History([string]$Module, [string]$Title, [int]$Code, [string]$Snapshot = '', [string]$Detail = '') {
+    if ($env:DEX_LOG) { try { [IO.File]::AppendAllText([string]$env:DEX_LOG, ('[{0}] [CHANGE] {1}: {2} - {3} {4}' -f (Get-Date -Format s), $Module, $Title, $RcText[$Code], $Detail).TrimEnd() + "`r`n") } catch { Note 'The session log could not be written.' } }
+    if (-not $StateDir) { return }
+    $row = [ordered]@{ time = (Get-Date -Format s); module = $Module; title = $Title; code = $Code; status = $RcText[$Code]; snapshot = $Snapshot; detail = $Detail }
+    try { [IO.File]::AppendAllText((Join-Path $StateDir 'history.jsonl'), ((New-Object psobject -Property $row | ConvertTo-Json -Compress) + "`r`n"), $Utf8) } catch { Note ('History could not be written: ' + $_.Exception.Message) }
+}
+function Save-Selection([string]$Kind, $Rows) {
+    Write-TextSafe (Join-Path $StateDir ('sel_' + $Kind + '.json')) (ConvertTo-Json -InputObject @($Rows) -Depth 6 -Compress)
+}
+function Get-Selection([string]$Kind, [string]$Index) {
+    if ($Index -notmatch '^\d{1,4}$') { return $null }
+    $f = Join-Path $StateDir ('sel_' + $Kind + '.json')
+    if (-not [IO.File]::Exists($f)) { return $null }
+    $rows = @(Read-Json $f | ForEach-Object { $_ })
+    $n = [int]$Index
+    if ($n -lt 1 -or $n -gt $rows.Count) { return $null }
+    return $rows[$n - 1]
+}
+
+# ---- test doubles -----------------------------------------------------------
+# DEX_MOCK_FILE points to a JSON file that stands in for the machine: "state"
+# holds item states, "inv" holds inventories, and failRead / failWrite /
+# ignoreWrite list item keys that must misbehave. Nothing real is touched.
+function Initialize-Mock {
+    if (-not $script:MockFile) { return }
+    $raw = Read-Json $script:MockFile
+    $script:Mock = @{ state = @{}; inv = @{}; failRead = @(); failWrite = @(); ignoreWrite = @(); failSave = $false }
+    foreach ($n in 'failRead', 'failWrite', 'ignoreWrite') { if ($raw.$n) { $script:Mock[$n] = @($raw.$n) } }
+    if ($raw.failSave) { $script:Mock.failSave = $true }
+    if ($raw.state) { foreach ($p in $raw.state.PSObject.Properties) { $script:Mock.state[$p.Name] = $p.Value } }
+    if ($raw.inv) { foreach ($p in $raw.inv.PSObject.Properties) { $script:Mock.inv[$p.Name] = $p.Value } }
+}
+function Save-Mock {
+    if ($script:Mock -and $script:MockFile) { Write-TextSafe $script:MockFile (ConvertTo-Json -InputObject $script:Mock -Depth 12 -Compress) }
+}
+function Test-Like([string]$Key, $Patterns) { foreach ($p in @($Patterns)) { if ($p -and $Key -like $p) { return $true } }; return $false }
+function Get-Inventory([string]$Kind, [scriptblock]$Real) {
+    if ($script:Mock) { return @($script:Mock.inv[$Kind] | Where-Object { $null -ne $_ }) }
+    return @(& $Real)
+}
+function Assert-RealWrite {
+    if ($env:DEX_TEST_ROOT -and -not $script:HiveKey) { throw 'Real writes are refused in test mode.' }
+}
+
+# ---- item states ------------------------------------------------------------
+# s: present | absent | failed   k: kind   d: canonical text (or list)   x: extra
+function New-State([string]$S, [string]$K = '', $D = '', $X = $null) { return [pscustomobject]@{ s = $S; k = $K; d = $D; x = $X } }
+function Get-ItemKey($Item) { return (([string]$Item.t) + '|' + ([string]$Item.p) + '|' + ([string]$Item.n)).ToLowerInvariant() }
+function Test-SameState($A, $B) {
+    if ($null -eq $A -or $null -eq $B) { return $false }
+    if ($A.s -ne $B.s) { return $false }
+    if ($A.s -ne 'present') { return ($A.s -eq 'absent') }
+    if ($A.k -ne $B.k) { return $false }
+    if ($A.k -eq 'List') { return ((@($A.d | Where-Object { $_ }) | Sort-Object) -join "`n") -eq ((@($B.d | Where-Object { $_ }) | Sort-Object) -join "`n") }
+    return ((@($A.d) -join "`n") -ceq (@($B.d) -join "`n"))
+}
+function Show-State($St) {
+    if ($null -eq $St) { return 'unknown' }
+    if ($St.s -eq 'absent') { return 'not set (Windows default)' }
+    if ($St.s -eq 'failed') { return 'could not be read' }
+    if ($St.k -eq 'File') { return 'file content' }
+    if ($St.k -eq 'Bcd') { return 'boot store' }
+    $t = (@($St.d) -join ', ')
+    if (-not $t) { $t = '(empty)' }
+    if ($t.Length -gt 60) { $t = $t.Substring(0, 57) + '...' }
+    return $t
+}
+
+# ---- registry provider ------------------------------------------------------
+function Open-RegRoot([string]$Name) {
+    if ($script:HiveKey) { return $script:HiveKey.CreateSubKey($Name) }
+    $hive = switch ($Name.ToUpperInvariant()) {
+        'HKLM' { [Microsoft.Win32.RegistryHive]::LocalMachine } 'HKCU' { [Microsoft.Win32.RegistryHive]::CurrentUser }
+        'HKU' { [Microsoft.Win32.RegistryHive]::Users } 'HKCR' { [Microsoft.Win32.RegistryHive]::ClassesRoot } default { throw ('Unknown registry root ' + $Name) }
+    }
+    return [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, [Microsoft.Win32.RegistryView]::Registry64)
+}
+function Split-RegPath([string]$Path) {
+    $i = $Path.IndexOf('\')
+    if ($i -lt 1) { throw ('Bad registry path ' + $Path) }
+    return @($Path.Substring(0, $i), $Path.Substring($i + 1))
+}
+function Convert-FromReg($Value, [string]$Kind) {
+    switch ($Kind) {
+        'DWord' { return [string][BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$Value), 0) }
+        'QWord' { return [string][BitConverter]::ToUInt64([BitConverter]::GetBytes([long]$Value), 0) }
+        'Binary' { return ([BitConverter]::ToString([byte[]]$Value)).Replace('-', '') }
+        'None' { return ([BitConverter]::ToString([byte[]]$Value)).Replace('-', '') }
+        'MultiString' { return @($Value) }
+        default { return [string]$Value }
+    }
+}
+function Convert-HexBytes([string]$Hex) {
+    $b = New-Object byte[] ([int]($Hex.Length / 2))
+    for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = [Convert]::ToByte($Hex.Substring($i * 2, 2), 16) }
+    return , $b
+}
+function Read-RegItem([string]$Path, [string]$Name) {
+    $p = Split-RegPath $Path
+    $root = Open-RegRoot $p[0]
+    $key = $root.OpenSubKey($p[1], $false)
+    if ($null -eq $key) {
+        # Remember the deepest key that already existed, so a restore can also
+        # remove the empty keys that a write would have created.
+        $anc = $p[1]
+        while ($anc -and $anc.Contains('\')) {
+            $anc = $anc.Substring(0, $anc.LastIndexOf('\'))
+            $k2 = $root.OpenSubKey($anc, $false)
+            if ($k2) { $k2.Close(); return (New-State 'absent' '' '' $anc) }
+        }
+        return (New-State 'absent' '' '' '?')
+    }
+    try {
+        $hit = $null
+        foreach ($v in $key.GetValueNames()) { if ($v -ieq $Name) { $hit = $v; break } }
+        if ($null -eq $hit) { return (New-State 'absent') }
+        $kind = [string]$key.GetValueKind($hit)
+        $val = $key.GetValue($hit, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        return (New-State 'present' $kind (Convert-FromReg $val $kind))
+    } finally { $key.Close() }
+}
+function Write-RegItem([string]$Path, [string]$Name, $Want) {
+    Assert-RealWrite
+    $p = Split-RegPath $Path
+    $root = Open-RegRoot $p[0]
+    if ($Want.s -eq 'absent') {
+        $key = $root.OpenSubKey($p[1], $true)
+        if ($null -eq $key) { return }
+        $key.DeleteValue($Name, $false); $key.Close()
+        $anc = [string]$Want.x
+        if ($anc -and $anc -ne '?') {
+            $cur = $p[1]
+            while ($cur.Length -gt $anc.Length) {
+                $k = $root.OpenSubKey($cur, $false)
+                if ($null -eq $k) { break }
+                $empty = ($k.SubKeyCount -eq 0 -and $k.ValueCount -eq 0); $k.Close()
+                if (-not $empty) { break }
+                $root.DeleteSubKey($cur, $false)
+                $cur = $cur.Substring(0, $cur.LastIndexOf('\'))
+            }
+        }
+        return
+    }
+    $key = $root.CreateSubKey($p[1])
+    try {
+        $kind = [Microsoft.Win32.RegistryValueKind]$Want.k
+        $val = switch ([string]$Want.k) {
+            'DWord' { [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32][string]$Want.d), 0) }
+            'QWord' { [BitConverter]::ToInt64([BitConverter]::GetBytes([uint64][string]$Want.d), 0) }
+            'Binary' { , (Convert-HexBytes ([string]$Want.d)) }
+            'None' { , (Convert-HexBytes ([string]$Want.d)) }
+            'MultiString' { , ([string[]]@($Want.d)) }
+            default { [string]$Want.d }
+        }
+        if ([string]$Want.k -in 'Binary', 'None') { $val = [byte[]]$val }
+        if ([string]$Want.k -eq 'MultiString') { $val = [string[]]$val }
+        $key.SetValue($Name, $val, $kind)
+    } finally { $key.Close() }
+}
+
+# ---- services ---------------------------------------------------------------
+function Get-ProtectedServices { return @(([string]$env:DEX_PROTECTED_SVCS) -split ';' | Where-Object { $_ }) }
+function Get-SvcBase([string]$Name) { return ($Name -replace '_[0-9a-fA-F]{4,8}$', '') }
+$GuardSvc = '^(vgc|vgk|EasyAntiCheat.*|BEService.*|BEDaisy|FACEIT.*|ESEA.*|xhunter.*|PnkBstr.*|EAAntiCheat.*|Ricochet.*|atvi-.*|Randgrid|MsSense|avast.*|AVG.*|bdredline|VSSERV.*|klvss.*|AVP.*|ekrn|mfe.*|McAfee.*|Norton.*|NortonSecurity|MBAMService|CSFalconService|SentinelAgent|Sophos.*|SAVService|TMBMServer|ntrtscan|WRSVC)$'
+function Test-SvcLocked([string]$Name) {
+    $b = Get-SvcBase $Name
+    $prot = @(Get-ProtectedServices)
+    # An empty list means the guard data did not load: lock everything.
+    if ($prot.Count -lt 20) { return $true }
+    return (($prot -contains $b) -or ($prot -contains $Name) -or ($b -match $GuardSvc))
+}
+function Read-SvcItem([string]$Name) {
+    $base = 'HKLM\SYSTEM\CurrentControlSet\Services\' + $Name
+    $st = Read-RegItem $base 'Start'
+    if ($st.s -ne 'present') { return (New-State 'absent') }
+    $delayed = Read-RegItem $base 'DelayedAutostart'
+    $m = switch ([string]$st.d) { '0' { 'Boot' } '1' { 'System' } '2' { 'Automatic' } '3' { 'Manual' } '4' { 'Disabled' } default { 'Start' + $st.d } }
+    if ($m -eq 'Automatic' -and $delayed.s -eq 'present' -and $delayed.d -eq '1') { $m = 'AutomaticDelayed' }
+    $run = ''
+    try { $run = [string](Get-Service -Name $Name -ErrorAction Stop).Status } catch { $run = '' }
+    return (New-State 'present' 'Start' $m $run)
+}
+function Write-SvcItem($Item, $Want) {
+    Assert-RealWrite
+    $mode = switch ([string]$Want.d) { 'Automatic' { 'auto' } 'AutomaticDelayed' { 'delayed-auto' } 'Manual' { 'demand' } 'Disabled' { 'disabled' } 'Boot' { 'boot' } 'System' { 'system' } default { throw 'Unsupported start type' } }
+    $o = & "$env:SystemRoot\System32\sc.exe" config $Item.n 'start=' $mode 2>&1
+    if ($LASTEXITCODE -ne 0) { throw ('sc.exe returned ' + $LASTEXITCODE + ' ' + (($o | Out-String).Trim() -replace '\s+', ' ')) }
+    if ($Want.x -eq 'Running') { try { Start-Service -Name $Item.n -ErrorAction Stop } catch { $script:Soft += ($Item.n + ': start type restored, but the service did not start now') } }
+    if ($Want.x -eq 'Stopped' -and $Item.stop) {
+        try { Stop-Service -Name $Item.n -ErrorAction Stop -WarningAction SilentlyContinue } catch { $script:Soft += ($Item.n + ': start type changed, but it keeps running until the next restart') }
+    }
+}
+
+# ---- other providers --------------------------------------------------------
+function Read-PowerItem {
+    $o = (& "$env:SystemRoot\System32\powercfg.exe" /getactivescheme) -join ' '
+    $m = [regex]::Match($o, '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+    if (-not $m.Success) { throw 'powercfg did not return an active scheme' }
+    return (New-State 'present' 'Guid' $m.Value.ToLowerInvariant())
+}
+function Read-MpItem([string]$Name) {
+    $p = Get-MpPreference -ErrorAction Stop
+    if (-not ($p.PSObject.Properties.Name -contains $Name)) { return (New-State 'absent') }
+    if ($Name -like 'Exclusion*') {
+        $l = @($p.$Name | Where-Object { $_ })
+        # Without elevation Defender returns a message in place of the list.
+        if ($l.Count -eq 1 -and $l[0] -notmatch '[\\/.%]' -and $l[0] -match '\s') { throw 'Defender exclusions need administrator rights' }
+        return (New-State 'present' 'List' $l)
+    }
+    return (New-State 'present' 'Pref' ([string]$p.$Name))
+}
+function Write-MpItem([string]$Name, $Want) {
+    Assert-RealWrite
+    if ($Name -like 'Exclusion*') {
+        $cur = @((Read-MpItem $Name).d | Where-Object { $_ }); $new = @($Want.d | Where-Object { $_ })
+        $del = @($cur | Where-Object { $new -notcontains $_ }); $add = @($new | Where-Object { $cur -notcontains $_ })
+        if ($del.Count) { $h = @{ $Name = $del }; Remove-MpPreference @h -ErrorAction Stop }
+        if ($add.Count) { $h = @{ $Name = $add }; Add-MpPreference @h -ErrorAction Stop }
+        return
+    }
+    $v = [string]$Want.d
+    $h = @{ $Name = $(if ($v -in 'True', 'False') { [bool]::Parse($v) } else { $v }) }
+    Set-MpPreference @h -ErrorAction Stop
+}
+function Read-DnsItem([string]$Guid, [string]$Fam) {
+    $svc = if ($Fam -eq '6') { 'Tcpip6' } else { 'Tcpip' }
+    $st = Read-RegItem ('HKLM\SYSTEM\CurrentControlSet\Services\' + $svc + '\Parameters\Interfaces\' + $Guid) 'NameServer'
+    if ($st.s -ne 'present' -or -not ([string]$st.d).Trim()) { return (New-State 'absent') }
+    return (New-State 'present' 'Dns' ((([string]$st.d) -split '[,\s]+' | Where-Object { $_ }) -join ','))
+}
+function Write-DnsItem([string]$Guid, [string]$Fam, $Want) {
+    Assert-RealWrite
+    $a = Get-NetAdapter -ErrorAction Stop | Where-Object { $_.InterfaceGuid -eq $Guid } | Select-Object -First 1
+    if (-not $a) { throw 'The network adapter is not present' }
+    if ($Want.s -eq 'absent') {
+        $f = if ($Fam -eq '6') { 'ipv6' } else { 'ipv4' }
+        $null = & "$env:SystemRoot\System32\netsh.exe" interface $f set dnsservers ('name=' + $a.ifIndex) source=dhcp 2>&1
+        if ($LASTEXITCODE -ne 0) { throw 'netsh could not return DNS to automatic' }
+    } else { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @(([string]$Want.d) -split ',') -ErrorAction Stop }
+    try { Clear-DnsClientCache -ErrorAction Stop } catch { $script:Soft += 'DNS cache was not cleared' }
+}
+$HostsBegin = '# BEGIN DexTweaks'
+$HostsEnd = '# END DexTweaks'
+function Get-HostsPath { if ($env:DEX_TEST_HOSTS) { return [string]$env:DEX_TEST_HOSTS }; return (Join-Path $env:SystemRoot 'System32\drivers\etc\hosts') }
+$Latin = [Text.Encoding]::GetEncoding(28591)
+function Read-HostsItem {
+    $f = Get-HostsPath
+    if (-not [IO.File]::Exists($f)) { return (New-State 'absent') }
+    $t = $Latin.GetString([IO.File]::ReadAllBytes($f))
+    $b = $t.IndexOf($HostsBegin, [StringComparison]::Ordinal)
+    if ($b -lt 0) { return (New-State 'absent') }
+    $e = $t.IndexOf($HostsEnd, $b, [StringComparison]::Ordinal)
+    if ($e -lt 0) { throw 'The Dex block in the hosts file has no end marker' }
+    $in = $t.Substring($b + $HostsBegin.Length, $e - $b - $HostsBegin.Length)
+    return (New-State 'present' 'List' @($in -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }))
+}
+function Write-HostsItem($Want) {
+    $f = Get-HostsPath
+    if (-not $env:DEX_TEST_HOSTS) { Assert-RealWrite }
+    $t = ''
+    if ([IO.File]::Exists($f)) { $t = $Latin.GetString([IO.File]::ReadAllBytes($f)) }
+    $b = $t.IndexOf($HostsBegin, [StringComparison]::Ordinal)
+    if ($b -ge 0) {
+        $e = $t.IndexOf($HostsEnd, $b, [StringComparison]::Ordinal)
+        if ($e -lt 0) { throw 'The Dex block in the hosts file has no end marker' }
+        $e += $HostsEnd.Length
+        if ($t.Substring($e).StartsWith("`r`n")) { $e += 2 } elseif ($t.Substring($e).StartsWith("`n")) { $e += 1 }
+        $t = $t.Substring(0, $b) + $t.Substring($e)
+    }
+    $lines = @($Want.d | Where-Object { $_ })
+    if ($Want.s -eq 'present' -and $lines.Count) {
+        if ($t.Length -and -not $t.EndsWith("`n")) { $t += "`r`n" }
+        $t += $HostsBegin + "`r`n" + ($lines -join "`r`n") + "`r`n" + $HostsEnd + "`r`n"
+    }
+    $ro = $false
+    if ([IO.File]::Exists($f)) {
+        $fi = New-Object IO.FileInfo $f
+        if ($fi.IsReadOnly) { $ro = $true; $fi.IsReadOnly = $false }
+    }
+    try { [IO.File]::WriteAllBytes($f, $Latin.GetBytes($t)) } finally { if ($ro) { (New-Object IO.FileInfo $f).IsReadOnly = $true } }
+}
+# Values of one power plan setting. "powercfg /qh" prints the two current
+# indexes last, as 0x numbers, in every display language.
+function Read-PowerValue([string]$Path, [string]$Mode) {
+    $x = $Path -split '/'
+    $o = (& "$env:SystemRoot\System32\powercfg.exe" /qh $x[0] $x[1] $x[2] 2>&1) -join "`n"
+    if ($LASTEXITCODE -ne 0) { return (New-State 'absent') }
+    $h = @([regex]::Matches($o, '0x[0-9a-fA-F]{8}') | ForEach-Object { $_.Value })
+    if ($h.Count -lt 2) { return (New-State 'absent') }
+    return (New-State 'present' 'Index' ([string][Convert]::ToUInt32($(if ($Mode -eq 'ac') { $h[-2] } else { $h[-1] }), 16)))
+}
+function Write-PowerValue([string]$Path, [string]$Mode, $Want) {
+    Assert-RealWrite
+    if ($Want.s -ne 'present') { return }
+    $x = $Path -split '/'
+    $null = & "$env:SystemRoot\System32\powercfg.exe" $(if ($Mode -eq 'ac') { '/setacvalueindex' } else { '/setdcvalueindex' }) $x[0] $x[1] $x[2] ([string]$Want.d) 2>&1
+    if ($LASTEXITCODE -ne 0) { throw 'powercfg refused the value' }
+    if ((Read-PowerItem).d -eq $x[0]) { $null = & "$env:SystemRoot\System32\powercfg.exe" /setactive $x[0] 2>&1 }
+}
+# Global TCP settings that Windows exposes through documented cmdlets.
+$TcpMap = @{
+    autotuninglevel = 'AutoTuningLevelLocal'; ecncapability = 'EcnCapability'; timestamps = 'Timestamps'; initialrto = 'InitialRto'
+    nonsackrttresiliency = 'NonSackRttResiliency'; maxsynretransmissions = 'MaxSynRetransmissions'; rss = 'ReceiveSideScaling'; rsc = 'ReceiveSegmentCoalescing'
+}
+function Read-TcpItem([string]$Name) {
+    $o = if ($Name -in 'rss', 'rsc') { Get-NetOffloadGlobalSetting -ErrorAction Stop } else { Get-NetTCPSetting -SettingName Internet -ErrorAction Stop | Select-Object -First 1 }
+    $v = [string]$o.($TcpMap[$Name])
+    if (-not $v) { return (New-State 'absent') }
+    return (New-State 'present' 'Tcp' $v.ToLowerInvariant())
+}
+function Write-TcpItem([string]$Name, $Want) {
+    Assert-RealWrite
+    if ($Want.s -ne 'present') { return }
+    $null = & "$env:SystemRoot\System32\netsh.exe" interface tcp set global ($Name + '=' + $Want.d) 2>&1
+    if ($LASTEXITCODE -ne 0) { throw 'netsh refused the value' }
+}
+function Read-FileItem([string]$Path) {
+    if (-not [IO.File]::Exists($Path)) { return (New-State 'absent') }
+    if ((New-Object IO.FileInfo $Path).Length -gt 1048576) { throw 'File is larger than the 1 MB backup limit' }
+    return (New-State 'present' 'File' ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Path))))
+}
+function Write-FileItem([string]$Path, $Want) {
+    Assert-RealWrite
+    if ($Want.s -eq 'absent') { if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) }; return }
+    [IO.File]::WriteAllBytes($Path, [Convert]::FromBase64String([string]$Want.d))
+}
+# Optional Windows features. One listing serves the whole run because DISM is slow.
+$script:FeatMap = $null
+function Read-FeatItem([string]$Name) {
+    if ($null -eq $script:FeatMap) { $script:FeatMap = @{}; foreach ($f in (Get-WindowsOptionalFeature -Online -ErrorAction Stop)) { $script:FeatMap[[string]$f.FeatureName] = [string]$f.State } }
+    $s = $script:FeatMap[$Name]
+    if (-not $s -or $s -like '*PayloadRemoved') { return (New-State 'absent') }
+    return (New-State 'present' 'Feature' $(if ($s -like 'Enable*') { 'Enabled' } else { 'Disabled' }))
+}
+function Write-FeatItem([string]$Name, $Want) {
+    Assert-RealWrite
+    $script:FeatMap = $null
+    $null = & "$env:SystemRoot\System32\dism.exe" /online $(if ($Want.d -eq 'Enabled') { '/enable-feature' } else { '/disable-feature' }) ('/featurename:' + $Name) /norestart 2>&1
+    if ($LASTEXITCODE -notin 0, 3010) { throw ('DISM returned ' + $LASTEXITCODE) }
+}
+function Get-BcdText {
+    $o = & "$env:SystemRoot\System32\bcdedit.exe" /enum all 2>&1
+    if ($LASTEXITCODE -ne 0) { throw 'bcdedit could not read the boot store' }
+    return ($o | Out-String)
+}
+
+# ---- dispatch ---------------------------------------------------------------
+$script:Soft = @()
+function Read-Item($Item) {
+    $key = Get-ItemKey $Item
+    if ($script:Mock) {
+        if (Test-Like $key $script:Mock.failRead) { return (New-State 'failed' '' 'simulated read failure') }
+        $s = $script:Mock.state[$key]
+        if ($null -eq $s) { return (New-State 'absent') }
+        return (New-State ([string]$s.s) ([string]$s.k) $s.d $s.x)
+    }
+    try {
+        switch ([string]$Item.t) {
+            'reg' { return (Read-RegItem $Item.p $Item.n) }
+            'svc' { return (Read-SvcItem $Item.n) }
+            'power' { return (Read-PowerItem) }
+            'pcfg' { return (Read-PowerValue $Item.p $Item.n) }
+            'tcp' { return (Read-TcpItem $Item.n) }
+            'mp' { return (Read-MpItem $Item.n) }
+            'dns' { return (Read-DnsItem $Item.p $Item.n) }
+            'hosts' { return (Read-HostsItem) }
+            'feat' { return (Read-FeatItem $Item.n) }
+            'file' { return (Read-FileItem $Item.p) }
+            'bcd' { return (New-State 'present' 'Bcd' (Get-BcdText)) }
+            'pnp' {
+                $d = Get-PnpDevice -InstanceId $Item.n -ErrorAction Stop | Select-Object -First 1
+                if (-not $d -or -not $d.Present) { return (New-State 'absent') }
+                return (New-State 'present' 'Device' $(if ([int]$d.ConfigManagerErrorCode -eq 22) { 'Disabled' } else { 'Enabled' }))
+            }
+            'task' {
+                $t = Get-ScheduledTask -TaskPath $Item.p -TaskName $Item.n -ErrorAction SilentlyContinue | Select-Object -First 1
+                if (-not $t) { return (New-State 'absent') }
+                return (New-State 'present' 'Task' $(if ([string]$t.State -eq 'Disabled') { 'Disabled' } else { 'Enabled' }))
+            }
+            default { throw ('Unknown item type ' + $Item.t) }
+        }
+    } catch {
+        return (New-State 'failed' '' ([string]$_.Exception.Message))
+    }
+}
+function Write-Item($Item, $Want, [string]$Folder = '') {
+    $key = Get-ItemKey $Item
+    if ($script:Mock) {
+        if (Test-Like $key $script:Mock.failWrite) { throw 'simulated write failure' }
+        if (Test-Like $key $script:Mock.ignoreWrite) { return }
+        if ($Want.s -eq 'absent') { [void]$script:Mock.state.Remove($key) } else { $script:Mock.state[$key] = [pscustomobject]@{ s = 'present'; k = $Want.k; d = $Want.d; x = $Want.x } }
+        Save-Mock
+        return
+    }
+    switch ([string]$Item.t) {
+        'reg' { Write-RegItem $Item.p $Item.n $Want }
+        'svc' { Write-SvcItem $Item $Want }
+        'mp' { Write-MpItem $Item.n $Want }
+        'pcfg' { Write-PowerValue $Item.p $Item.n $Want }
+        'tcp' { Write-TcpItem $Item.n $Want }
+        'dns' { Write-DnsItem $Item.p $Item.n $Want }
+        'hosts' { Write-HostsItem $Want }
+        'feat' { Write-FeatItem $Item.n $Want }
+        'file' { Write-FileItem $Item.p $Want }
+        'power' {
+            Assert-RealWrite
+            $null = & "$env:SystemRoot\System32\powercfg.exe" /setactive ([string]$Want.d) 2>&1
+            if ($LASTEXITCODE -ne 0) { throw 'powercfg refused the power plan' }
+        }
+        'pnp' {
+            Assert-RealWrite
+            if ($Want.d -eq 'Disabled') { Disable-PnpDevice -InstanceId $Item.n -Confirm:$false -ErrorAction Stop } else { Enable-PnpDevice -InstanceId $Item.n -Confirm:$false -ErrorAction Stop }
+        }
+        'task' {
+            Assert-RealWrite
+            if ($Want.d -eq 'Disabled') { $null = Disable-ScheduledTask -TaskPath $Item.p -TaskName $Item.n -ErrorAction Stop } else { $null = Enable-ScheduledTask -TaskPath $Item.p -TaskName $Item.n -ErrorAction Stop }
+        }
+        'bcd' {
+            Assert-RealWrite
+            $f = Join-Path $Folder 'bcd_store.bak'
+            if (-not [IO.File]::Exists($f)) { throw 'The exported boot store is missing from the snapshot' }
+            $null = & "$env:SystemRoot\System32\bcdedit.exe" /import $f 2>&1
+            if ($LASTEXITCODE -ne 0) { throw 'bcdedit could not import the boot store' }
+        }
+        default { throw ('Unknown item type ' + $Item.t) }
+    }
+}
+function Reg([string]$Path, [string]$Name, [string]$Kind, $Value, [string]$Label = '') {
+    return [pscustomobject]@{ t = 'reg'; p = $Path; n = $Name; want = (New-State 'present' $Kind $Value); label = $Label }
+}
+function RegDel([string]$Path, [string]$Name, [string]$Label = '') { return [pscustomobject]@{ t = 'reg'; p = $Path; n = $Name; want = (New-State 'absent'); label = $Label } }
+function Svc([string]$Name, [string]$Mode, [bool]$Stop = $false) {
+    return [pscustomobject]@{ t = 'svc'; p = ''; n = $Name; want = (New-State 'present' 'Start' $Mode $(if ($Stop) { 'Stopped' } else { '' })); stop = $Stop; label = 'Service ' + $Name }
+}
+function MpPref([string]$Name, [string]$Value) { return [pscustomobject]@{ t = 'mp'; p = ''; n = $Name; want = (New-State 'present' 'Pref' $Value); label = 'Defender ' + $Name } }
+function Get-ItemLabel($Item) {
+    if ($Item.label) { return [string]$Item.label }
+    if ($Item.t -eq 'reg') { return ($Item.p -replace '^.*\\', '') + '\' + $(if ($Item.n) { $Item.n } else { '(default)' }) }
+    return ([string]$Item.t + ' ' + [string]$Item.p + ' ' + [string]$Item.n).Trim()
+}
+
+# ---- snapshots --------------------------------------------------------------
+function New-SnapshotFolder {
+    for ($i = 0; $i -lt 50; $i++) {
+        $d = Join-Path $BackupDir ('Managed_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
+        if (-not [IO.Directory]::Exists($d)) { [void][IO.Directory]::CreateDirectory($d); return $d }
+        Start-Sleep -Milliseconds 3
+    }
+    throw 'Could not create a snapshot folder'
+}
+# $Captured: list of { item; before }. Throws unless the files are on disk,
+# parse again and hold every captured item.
+function Save-Snapshot($Captured, [string]$Module, [string]$Title, [string]$Scope, [bool]$Register = $true) {
+    if ($script:Mock -and $script:Mock.failSave) { throw 'simulated snapshot write failure' }
+    $dir = New-SnapshotFolder
+    $rows = @()
+    foreach ($c in $Captured) {
+        $it = $c.item; $before = $c.before
+        if ($it.t -eq 'bcd' -and $before.s -eq 'present') {
+            if ($script:Mock) { [IO.File]::WriteAllText((Join-Path $dir 'bcd_store.bak'), 'mock') } else {
+                $f = Join-Path $dir 'bcd_store.bak'
+                $null = & "$env:SystemRoot\System32\bcdedit.exe" /export $f 2>&1
+                if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($f) -or (New-Object IO.FileInfo $f).Length -lt 1024) { throw 'The boot store export is missing or empty' }
+            }
+        }
+        $rows += [pscustomobject]@{ t = $it.t; p = $it.p; n = $it.n; label = (Get-ItemLabel $it); reboot = [bool]$it.reboot; post = $it.post; before = $before }
+    }
+    $doc = [pscustomobject]@{ schema = 2; created = (Get-Date -Format s); module = $Module; title = $Title; scope = $Scope; count = $rows.Count; items = @($rows) }
+    $f = Join-Path $dir 'state.json'
+    Write-TextSafe $f (ConvertTo-Json -InputObject $doc -Depth 10)
+    $chk = Read-Json $f
+    if (@($chk.items).Count -ne $rows.Count -or $chk.count -ne $rows.Count) { throw 'The snapshot on disk is incomplete' }
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        if (@($chk.items)[$i].before.s -ne 'failed' -and -not (Test-SameState @($chk.items)[$i].before $rows[$i].before)) { throw ('The snapshot on disk differs for ' + $rows[$i].label) }
+    }
+    Write-TextSafe (Join-Path $dir 'state.sha256') (Get-Sha $f)
+    $failed = @($rows | Where-Object { $_.before.s -eq 'failed' }).Count
+    [IO.File]::WriteAllLines((Join-Path $dir 'metadata.txt'), [string[]]@(('Created=' + $doc.created), ('Tag=' + $Title), ('Module=' + $Module), ('Scope=' + $Scope), ('Items=' + $rows.Count), ('NotCaptured=' + $failed)), $Utf8)
+    if ($Register) { Write-TextSafe (Join-Path $StateDir 'latest_snapshot.txt') ($dir + "`r`n") }
+    return $dir
+}
+function Open-Snapshot([string]$Dir) {
+    $f = Join-Path $Dir 'state.json'
+    if (-not [IO.File]::Exists($f)) { return $null }
+    $h = Join-Path $Dir 'state.sha256'
+    if (-not [IO.File]::Exists($h) -or ([IO.File]::ReadAllText($h).Trim() -ne (Get-Sha $f))) { throw 'The snapshot failed its integrity check and was not used' }
+    $doc = Read-Json $f
+    if (@($doc.items).Count -ne $doc.count) { throw 'The snapshot is incomplete and was not used' }
+    return $doc
+}
+function Save-After([string]$Dir, $Items) {
+    $m = @{}
+    foreach ($it in $Items) { $m[(Get-ItemKey $it)] = (Read-Item $it) }
+    Write-TextSafe (Join-Path $Dir 'after.json') (ConvertTo-Json -InputObject $m -Depth 8)
+    return $m
+}
+function Read-After([string]$Dir) {
+    $f = Join-Path $Dir 'after.json'
+    if (-not [IO.File]::Exists($f)) { return $null }
+    $m = @{}
+    foreach ($p in (Read-Json $f).PSObject.Properties) { $m[$p.Name] = $p.Value }
+    return $m
+}
+
+# ---- apply ------------------------------------------------------------------
+function Invoke-Post($Items) {
+    $done = @{}
+    foreach ($p in @($Items | ForEach-Object { $_.post } | Where-Object { $_ })) {
+        if ($done[$p]) { continue }
+        $done[$p] = $true
+        if ($script:Mock) { continue }
+        Assert-RealWrite
+        if ($p -like 'adapter:*') {
+            $g = $p.Substring(8)
+            try { Get-NetAdapter -ErrorAction Stop | Where-Object { $_.InterfaceGuid -eq $g } | Restart-NetAdapter -Confirm:$false -ErrorAction Stop } catch { $script:Soft += 'The adapter could not be restarted now; the change starts after a Windows restart' }
+        }
+    }
+}
+# Applies a list of items as one unit. Returns a result object and never writes
+# an item whose current state was not captured and saved first.
+function Invoke-Items($Items, [string]$Module, [string]$Title, [string]$Scope = '', [bool]$Quiet = $false) {
+    $script:Soft = @()
+    $res = [pscustomobject]@{ code = 20; detail = ''; dir = ''; ok = 0; bad = 0; same = 0 }
+    $todo = @()
+    foreach ($it in $Items) {
+        if ($it.t -eq 'svc' -and [string]$it.want.d -eq 'Disabled' -and (Test-SvcLocked $it.n)) { $res.code = 12; $res.detail = $it.n + ' is a protected service'; return $res }
+        if ($it.t -eq 'pnp' -and [string]$it.want.d -eq 'Disabled' -and -not (Get-DeviceRule $it.n)) { $res.code = 12; $res.detail = 'This device is protected'; return $res }
+        $cur = Read-Item $it
+        if ($cur.s -eq 'failed') { $res.code = 22; $res.detail = (Get-ItemLabel $it) + ': ' + $cur.d; return $res }
+        if ($cur.s -eq 'absent' -and $it.t -in 'svc', 'pnp', 'task', 'mp', 'feat') {
+            if ($it.opt) { continue }
+            $res.code = 12; $res.detail = (Get-ItemLabel $it) + ' does not exist on this system'; return $res
+        }
+        if (Test-SameState $cur $it.want) { $res.same++; continue }
+        $todo += [pscustomobject]@{ item = $it; before = $cur }
+    }
+    if ($todo.Count -eq 0) { $res.code = 11; return $res }
+    try { $res.dir = Save-Snapshot $todo $Module $Title $Scope } catch { $res.code = 22; $res.detail = [string]$_.Exception.Message; return $res }
+    $err = @()
+    foreach ($w in $todo) { try { Write-Item $w.item $w.item.want $res.dir } catch { $err += ((Get-ItemLabel $w.item) + ': ' + $_.Exception.Message) } }
+    Invoke-Post @($todo | ForEach-Object { $_.item })
+    $changed = 0
+    $after = @{}
+    foreach ($w in $todo) {
+        $now = Read-Item $w.item
+        $after[(Get-ItemKey $w.item)] = $now
+        $good = Test-SameState $now $w.item.want
+        if ($good) { $res.ok++ } else { $res.bad++ }
+        if (-not (Test-SameState $now $w.before)) { $changed++ }
+        if (-not $Quiet) {
+            $mark = if ($good) { $cOk + 'verified' } else { $cBad + 'not applied' }
+            Say ('  ' + (Cut (Get-ItemLabel $w.item) 46) + $mark + $cU)
+        }
+    }
+    try { Write-TextSafe (Join-Path $res.dir 'after.json') (ConvertTo-Json -InputObject $after -Depth 8) } catch { $script:Soft += 'The after state could not be saved; undo will compare against the original values only' }
+    if ($changed -eq 0) {
+        $res.code = 20
+        Write-TextSafe (Join-Path $res.dir 'restore.json') '{"status":"nothing-changed"}'
+    } elseif ($res.bad -gt 0) { $res.code = 21 } else {
+        $res.code = if (@($todo | Where-Object { $_.item.reboot }).Count) { 10 } else { 0 }
+    }
+    if ($err.Count) { $res.detail = $err[0]; if ($err.Count -gt 1) { $res.detail += ' (+' + ($err.Count - 1) + ' more)' } }
+    elseif ($res.bad) { $res.detail = 'Windows accepted the command but kept another value' }
+    if (-not $Quiet) { foreach ($s in $script:Soft) { Note $s } }
+    return $res
+}
+
+# ---- restore ----------------------------------------------------------------
+function Merge-List($Cur, $Before, $After) {
+    $c = @($Cur | Where-Object { $_ }); $b = @($Before | Where-Object { $_ }); $a = @($After | Where-Object { $_ })
+    $added = @($a | Where-Object { $b -notcontains $_ }); $removed = @($b | Where-Object { $a -notcontains $_ })
+    return @(@($c | Where-Object { $added -notcontains $_ }) + @($removed | Where-Object { $c -notcontains $_ }))
+}
+# Restores one snapshot. With an after state, only items Dex changed are in
+# scope; a value that something else changed later is kept unless -Force.
+function Restore-Snapshot([string]$Dir, [string]$Types = '', [bool]$Force = $false, [bool]$Quiet = $false) {
+    $script:Soft = @()
+    $res = [pscustomobject]@{ code = 33; detail = ''; ok = 0; bad = 0; same = 0; kept = 0; lost = 0; reboot = $false }
+    $doc = $null
+    try { $doc = Open-Snapshot $Dir } catch { $res.detail = [string]$_.Exception.Message; return $res }
+    if ($null -eq $doc) { $res.detail = 'No state file in the snapshot'; return $res }
+    $after = Read-After $Dir
+    $want = @($Types -split ',' | Where-Object { $_ })
+    $posts = @()
+    $seen = 0
+    foreach ($r in @($doc.items)) {
+        if ($want.Count -and $want -notcontains $r.t) { continue }
+        $seen++
+        $label = Get-ItemLabel $r
+        if ($r.before.s -eq 'failed') { $res.lost++; if (-not $Quiet) { Say ('  ' + (Cut $label 46) + $cWn + 'was never captured' + $cU) }; continue }
+        $key = Get-ItemKey $r
+        $aft = if ($after) { $after[$key] } else { $null }
+        if ($after -and $null -ne $aft -and (Test-SameState $aft $r.before)) { $res.same++; continue }
+        $cur = Read-Item $r
+        if ($cur.s -eq 'failed') { $res.bad++; if (-not $Quiet) { Say ('  ' + (Cut $label 46) + $cBad + 'could not be read' + $cU) }; continue }
+        if (Test-SameState $cur $r.before) { $res.same++; continue }
+        # Something installed after the snapshot is not Dex's to remove.
+        if ($r.before.s -eq 'absent' -and $r.t -in 'svc', 'pnp', 'task', 'mp', 'pcfg', 'tcp', 'feat') { $res.same++; continue }
+        $target = New-State ([string]$r.before.s) ([string]$r.before.k) $r.before.d $r.before.x
+        if ($r.t -eq 'svc') {
+            if ($cur.s -eq 'absent') { $res.kept++; if (-not $Quiet) { Say ('  ' + (Cut $label 46) + $cWn + 'no longer installed' + $cU) }; continue }
+        }
+        if ($aft -and $aft.s -ne 'failed' -and -not (Test-SameState $cur $aft) -and -not $Force) {
+            if ($r.before.k -eq 'List' -or $aft.k -eq 'List') {
+                $m = @(Merge-List $cur.d $r.before.d $aft.d)
+                $target = if ($m.Count -or $r.before.s -eq 'present') { New-State 'present' 'List' $m } else { New-State 'absent' }
+            } else {
+                $res.kept++
+                if (-not $Quiet) { Say ('  ' + (Cut $label 46) + $cWn + 'changed outside Dex, kept' + $cU) }
+                continue
+            }
+        }
+        $good = $false
+        try { Write-Item $r $target $Dir; if ($r.post) { $posts += $r }; $good = $true } catch { $res.detail = $label + ': ' + $_.Exception.Message }
+        if ($good) { $good = Test-SameState (Read-Item $r) $target }
+        if ($good) { $res.ok++; if ($r.reboot -or $r.t -eq 'bcd') { $res.reboot = $true } } else { $res.bad++ }
+        if (-not $Quiet) { Say ('  ' + (Cut $label 46) + $(if ($good) { $cOk + 'restored' } else { $cBad + 'not restored' }) + $cU) }
+    }
+    Invoke-Post $posts
+    if ($seen -eq 0) { $res.code = 33; $res.detail = 'This snapshot has nothing for that module' }
+    elseif ($res.bad -eq 0 -and $res.lost -eq 0 -and $res.kept -eq 0) { $res.code = if ($res.reboot) { 31 } else { 30 } }
+    elseif ($res.ok -gt 0 -or ($res.same -gt 0 -and $res.bad -eq 0)) { $res.code = 32 }
+    elseif ($res.bad -eq 0 -and $res.lost -eq 0) { $res.code = 32 }
+    else { $res.code = 33 }
+    if ($res.code -eq 32 -and -not $res.detail) { $res.detail = ('{0} restored, {1} failed, {2} kept, {3} never captured' -f $res.ok, $res.bad, $res.kept, $res.lost) }
+    if (-not $want.Count -and $res.code -in 30, 31, 32) {
+        try { Write-TextSafe (Join-Path $Dir 'restore.json') (ConvertTo-Json -InputObject ([pscustomobject]@{ status = $RcText[$res.code]; code = $res.code; at = (Get-Date -Format s); kept = $res.kept; failed = $res.bad; lost = $res.lost })) } catch { $script:Soft += 'The restore record could not be written' }
+    }
+    if (-not $Quiet) { foreach ($s in $script:Soft) { Note $s } }
+    return $res
+}
+# Snapshots from older Dex versions hold .reg exports and no record of what was
+# missing, so this path is best effort and never reported as a full restore.
+function Restore-LegacySnapshot([string]$Dir, [string]$Types = '') {
+    Assert-RealWrite
+    $want = @($Types -split ',' | Where-Object { $_ }); $ok = 0; $bad = 0; $lost = 0
+    function Want([string]$T) { return (-not $want.Count -or $want -contains $T) }
+    if (Want 'reg') {
+        $map = [ordered]@{
+            'GameBar.reg' = @('HKCU\Software\Microsoft\GameBar|AllowAutoGameMode'); 'GameConfigStore.reg' = @('HKCU\System\GameConfigStore|GameDVR_Enabled')
+            'GameDVR.reg' = @('HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR|AppCaptureEnabled'); 'GraphicsDrivers.reg' = @('HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers|HwSchMode')
+            'VisualEffects.reg' = @('HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects|VisualFXSetting'); 'AdvertisingInfo.reg' = @('HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo|Enabled')
+            'WindowsPolicies.reg' = @('HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection|AllowTelemetry', 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System|EnableActivityFeed', 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System|PublishUserActivities', 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System|UploadUserActivities', 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization|DODownloadMode')
+        }
+        foreach ($f in $map.Keys) {
+            $reg = Join-Path $Dir $f
+            if (-not [IO.File]::Exists($reg)) { $lost++; Say ('  ' + (Cut $f 46) + $cWn + 'not in this snapshot, left as is' + $cU); continue }
+            foreach ($v in $map[$f]) { $x = $v -split '\|'; try { Write-RegItem $x[0] $x[1] (New-State 'absent') } catch { $bad++ } }
+            $null = & "$env:SystemRoot\System32\reg.exe" import $reg 2>&1
+            if ($LASTEXITCODE -eq 0) { $ok++ } else { $bad++ }
+            Say ('  ' + (Cut $f 46) + $(if ($LASTEXITCODE -eq 0) { $cOk + 'restored' } else { $cBad + 'not restored' }) + $cU)
+        }
+    }
+    if (Want 'svc') {
+        $f = Join-Path $Dir 'services.csv'
+        if ([IO.File]::Exists($f)) { foreach ($s in @(Import-Csv -LiteralPath $f)) { try { Write-SvcItem ([pscustomobject]@{ n = $s.Name; stop = $false }) (New-State 'present' 'Start' $(if ($s.StartMode -eq 'Auto') { 'Automatic' } else { [string]$s.StartMode })); $ok++ } catch { $bad++ } } } else { $lost++ }
+    }
+    if (Want 'power') {
+        $f = Join-Path $Dir 'power.txt'; $m = $null
+        if ([IO.File]::Exists($f)) { $m = [regex]::Match([IO.File]::ReadAllText($f), '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') }
+        if ($m -and $m.Success) { try { Write-Item ([pscustomobject]@{ t = 'power'; p = ''; n = '' }) (New-State 'present' 'Guid' $m.Value); $ok++ } catch { $bad++ } } else { $lost++ }
+    }
+    if (Want 'mp') {
+        $f = Join-Path $Dir 'defender.json'
+        if ([IO.File]::Exists($f) -and (New-Object IO.FileInfo $f).Length -gt 10) {
+            $p = Read-Json $f
+            foreach ($q in $p.PSObject.Properties) { try { if ($q.Name -like 'Exclusion*') { Write-MpItem $q.Name (New-State 'present' 'List' @($q.Value)) } elseif ($null -ne $q.Value) { Write-MpItem $q.Name (New-State 'present' 'Pref' ([string]$q.Value)) }; $ok++ } catch { $bad++ } }
+        } else { $lost++ }
+    }
+    if (Want 'bcd') {
+        if ([IO.File]::Exists((Join-Path $Dir 'bcd_store.bak'))) { try { Write-Item ([pscustomobject]@{ t = 'bcd'; p = ''; n = '' }) (New-State 'present' 'Bcd' '') $Dir; $ok++ } catch { $bad++ } } else { $lost++ }
+    }
+    $code = if ($ok -eq 0) { 33 } else { 32 }
+    return [pscustomobject]@{ code = $code; detail = ('snapshot from an older Dex version: {0} parts restored, {1} failed, {2} not available' -f $ok, $bad, $lost) }
+}
+
+# ---- managed change codes ---------------------------------------------------
+$CV = 'SOFTWARE\Microsoft\Windows\CurrentVersion'
+$PolWin = 'HKLM\SOFTWARE\Policies\Microsoft\Windows'
+$GfxKey = 'HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'
+function With-Reboot($Item) { $Item | Add-Member -NotePropertyName reboot -NotePropertyValue $true -Force; return $Item }
+function As-Optional($Item) { $Item | Add-Member -NotePropertyName opt -NotePropertyValue $true -Force; return $Item }
+$CodeNames = 'DEFENDER_ON UPDATES_ON SEARCH_ON SEARCH_OFF GM_ON HAGS_ON HAGS_OFF PWR_BAL PWR_HIGH VFX_AUTO VFX_PERF TELEMETRY_SAFE ADS_OFF ACTIVITY_OFF DELIVERY_OFF BGAPPS_OFF' -split ' '
+$CodeConflicts = @(@('SEARCH_ON', 'SEARCH_OFF'), @('HAGS_ON', 'HAGS_OFF'), @('PWR_BAL', 'PWR_HIGH'), @('VFX_AUTO', 'VFX_PERF'))
+function Get-CodeItems([string]$Code) {
+    switch ($Code) {
+        'DEFENDER_ON' {
+            $list = @()
+            foreach ($n in 'DisableRealtimeMonitoring', 'DisableBehaviorMonitoring', 'DisableBlockAtFirstSeen', 'DisableIOAVProtection', 'DisableScriptScanning') { $list += MpPref $n 'False' }
+            $list += MpPref 'MAPSReporting' '2'
+            # Remove only the broad exclusions that older Dex versions added.
+            $drop = @('C:\Windows\Temp', 'C:\Windows\Prefetch', 'C:\Windows\SoftwareDistribution', [string]$env:TEMP)
+            foreach ($pair in @(@('ExclusionPath', $drop), @('ExclusionProcess', @('svchost.exe')))) {
+                $it = [pscustomobject]@{ t = 'mp'; p = ''; n = $pair[0]; want = $null; label = 'Defender ' + $pair[0] }
+                $cur = Read-Item $it
+                $it.want = New-State 'present' 'List' @($cur.d | Where-Object { $_ -and $pair[1] -notcontains $_ })
+                $list += $it
+            }
+            return $list
+        }
+        'UPDATES_ON' { return @((Svc 'wuauserv' 'Manual'), (As-Optional (Svc 'BITS' 'Manual'))) }
+        'SEARCH_ON' { return @(Svc 'WSearch' 'AutomaticDelayed') }
+        'SEARCH_OFF' { return @(Svc 'WSearch' 'Disabled' $true) }
+        'GM_ON' { return @((Reg 'HKCU\Software\Microsoft\GameBar' 'AllowAutoGameMode' 'DWord' '1'), (Reg 'HKCU\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 'DWord' '1'), (Reg 'HKCU\System\GameConfigStore' 'GameDVR_Enabled' 'DWord' '0'), (Reg ('HKCU\' + $CV + '\GameDVR') 'AppCaptureEnabled' 'DWord' '0')) }
+        'HAGS_ON' { return @(With-Reboot (Reg $GfxKey 'HwSchMode' 'DWord' '2')) }
+        'HAGS_OFF' { return @(With-Reboot (Reg $GfxKey 'HwSchMode' 'DWord' '1')) }
+        'PWR_BAL' { return @([pscustomobject]@{ t = 'power'; p = ''; n = ''; want = (New-State 'present' 'Guid' '381b4222-f694-41f0-9685-ff5bb260df2e'); label = 'Active power plan' }) }
+        'PWR_HIGH' { return @([pscustomobject]@{ t = 'power'; p = ''; n = ''; want = (New-State 'present' 'Guid' '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'); label = 'Active power plan' }) }
+        'VFX_AUTO' { return @(Reg ('HKCU\' + $CV + '\Explorer\VisualEffects') 'VisualFXSetting' 'DWord' '0') }
+        'VFX_PERF' { return @(Reg ('HKCU\' + $CV + '\Explorer\VisualEffects') 'VisualFXSetting' 'DWord' '2') }
+        'TELEMETRY_SAFE' { return @(Reg ($PolWin + '\DataCollection') 'AllowTelemetry' 'DWord' '1') }
+        'ADS_OFF' { return @(Reg ('HKCU\' + $CV + '\AdvertisingInfo') 'Enabled' 'DWord' '0') }
+        'ACTIVITY_OFF' { return @((Reg ($PolWin + '\System') 'EnableActivityFeed' 'DWord' '0'), (Reg ($PolWin + '\System') 'PublishUserActivities' 'DWord' '0'), (Reg ($PolWin + '\System') 'UploadUserActivities' 'DWord' '0')) }
+        'DELIVERY_OFF' { return @(Reg ($PolWin + '\DeliveryOptimization') 'DODownloadMode' 'DWord' '0') }
+        'BGAPPS_OFF' { return @(Reg ('HKCU\' + $CV + '\BackgroundAccessApplications') 'GlobalUserDisabled' 'DWord' '1') }
+    }
+    return @()
+}
+function Test-CodeAccepted([string]$Code, $Item) {
+    # Update and Search only need to be available: any start type but Disabled is
+    # already fine, so a machine set to Automatic is not downgraded.
+    if ($Code -in 'UPDATES_ON', 'SEARCH_ON') { $s = Read-Item $Item; return ($s.s -eq 'present' -and $s.d -ne 'Disabled') }
+    return $false
+}
+function Test-PowerPlan([string]$Guid) {
+    if ($script:Mock) { return (@($script:Mock.inv['noPlan']) -notcontains $Guid) }
+    return (((& "$env:SystemRoot\System32\powercfg.exe" /list) -join ' ').ToLowerInvariant().Contains($Guid))
+}
+function Read-Queue {
+    $f = [string]$env:DEX_QUEUE
+    $o = [pscustomobject]@{ codes = @(); error = '' }
+    if (-not $f -or -not [IO.File]::Exists($f)) { $o.error = 'The queue file does not exist'; return $o }
+    foreach ($l in [IO.File]::ReadAllLines($f)) {
+        $x = $l.Trim().ToUpperInvariant()
+        if (-not $x -or $x.StartsWith('#')) { continue }
+        if ($CodeNames -notcontains $x) { $o.error = 'Unknown action in the queue: ' + (Cut $x 30).Trim(); return $o }
+        if ($o.codes -notcontains $x) { $o.codes += $x }
+    }
+    if (-not $o.codes.Count) { $o.error = 'The queue is empty'; return $o }
+    foreach ($c in $CodeConflicts) { if ($o.codes -contains $c[0] -and $o.codes -contains $c[1]) { $o.error = 'Conflicting actions in the queue: ' + $c[0] + ' and ' + $c[1]; return $o } }
+    return $o
+}
+function Invoke-QueueCheck {
+    $q = Read-Queue
+    if ($q.error) { Say ($cBad + $q.error + $cU); $script:RC = 50 } else { $script:RC = 0 }
+}
+function Invoke-QueueApply {
+    $q = Read-Queue
+    $n = @{ ok = 0; same = 0; fail = 0; skip = 0; reboot = 0 }
+    if ($q.error) { Finish 50 $q.error; Write-TextSafe (Join-Path $StateDir 'queue_result.txt') '0 0 1 0 0'; return }
+    $caps = @(); $plans = @()
+    foreach ($code in $q.codes) {
+        $p = [pscustomobject]@{ code = $code; items = @(); status = 0; detail = '' }
+        if ($code -like 'HAGS_*' -and [string]$env:DEX_CAP_HAGS -ne '1') { $p.status = 12; $p.detail = 'this Windows build does not support it'; $plans += $p; continue }
+        if ($code -eq 'DEFENDER_ON' -and -not $script:Mock) {
+            $av = $null
+            try { $av = Get-MpComputerStatus -ErrorAction Stop } catch { $av = $null }
+            if (-not $av -or ($av.AMRunningMode -and $av.AMRunningMode -notmatch '^(Normal|EDR Block Mode)$')) { $p.status = 12; $p.detail = 'Defender is not the active antivirus'; $plans += $p; continue }
+        }
+        if ($code -like 'PWR_*' -and -not (Test-PowerPlan (Get-CodeItems $code)[0].want.d)) { $p.status = 12; $p.detail = 'this power plan does not exist on this PC (common on Modern Standby laptops)'; $plans += $p; continue }
+        foreach ($it in @(Get-CodeItems $code)) {
+            $cur = Read-Item $it
+            if ($cur.s -eq 'failed') { $p.status = 22; $p.detail = (Get-ItemLabel $it) + ': ' + $cur.d; break }
+            if ($cur.s -eq 'absent' -and $it.t -in 'svc', 'mp') { if ($it.opt) { continue }; $p.status = 12; $p.detail = (Get-ItemLabel $it) + ' does not exist on this system'; break }
+            if ((Test-SameState $cur $it.want) -or (Test-CodeAccepted $code $it)) { continue }
+            $p.items += [pscustomobject]@{ item = $it; before = $cur }
+        }
+        if ($p.status -eq 0 -and -not $p.items.Count) { $p.status = 11 }
+        if ($p.status -eq 0) { $caps += $p.items }
+        $plans += $p
+    }
+    $dir = ''
+    if ($caps.Count) {
+        try { $dir = Save-Snapshot $caps 'PROFILE' ('Before ' + [string]$env:DEX_SELECTED_PROFILE) (($plans | Where-Object { $_.status -eq 0 } | ForEach-Object { $_.code }) -join ',') } catch {
+            foreach ($p in $plans) { if ($p.status -eq 0) { $p.status = 22; $p.detail = [string]$_.Exception.Message } }
+        }
+    }
+    if ($dir) { Note ('Snapshot saved and verified: ' + (Split-Path $dir -Leaf)) }
+    $after = @{}
+    $any = $false
+    foreach ($p in $plans) {
+        if ($p.status -eq 0) {
+            $script:Soft = @(); $err = ''
+            foreach ($w in $p.items) { try { Write-Item $w.item $w.item.want $dir } catch { if (-not $err) { $err = (Get-ItemLabel $w.item) + ': ' + $_.Exception.Message } } }
+            $good = 0; $chg = 0; $rb = $false
+            foreach ($w in $p.items) {
+                $now = Read-Item $w.item
+                $after[(Get-ItemKey $w.item)] = $now
+                if (Test-SameState $now $w.item.want) { $good++ }
+                if (-not (Test-SameState $now $w.before)) { $chg++ }
+                if ($w.item.reboot) { $rb = $true }
+            }
+            if ($chg) { $any = $true }
+            if ($good -eq $p.items.Count) { $p.status = if ($rb) { 10 } else { 0 } } elseif ($chg) { $p.status = 21 } else { $p.status = 20 }
+            if ($p.status -in 20, 21) { $p.detail = if ($err) { $err } else { 'Windows kept another value' } }
+        }
+        Say ((Cut $p.code 18) + (ColorFor $p.status) + $RcText[$p.status] + $cU)
+        if ($p.detail) { Note ('                  ' + $p.detail) }
+        Add-History 'PROFILE' $p.code $p.status $(if ($dir) { Split-Path $dir -Leaf } else { '' }) $p.detail
+        if ($p.status -in 0, 10) { $n.ok++ } elseif ($p.status -eq 11) { $n.same++ } elseif ($p.status -in 12, 13) { $n.skip++ } else { $n.fail++ }
+        if ($p.status -eq 10) { $n.reboot = 1 }
+    }
+    if ($dir) {
+        if ($any) { Write-TextSafe (Join-Path $dir 'after.json') (ConvertTo-Json -InputObject $after -Depth 8) } else { Write-TextSafe (Join-Path $dir 'restore.json') '{"status":"nothing-changed"}' }
+    }
+    Write-TextSafe (Join-Path $StateDir 'queue_result.txt') ('{0} {1} {2} {3} {4}' -f $n.ok, $n.same, $n.fail, $n.skip, $n.reboot)
+    if ($n.fail -and ($n.ok -or $any)) { Finish 21 } elseif ($n.fail) { Finish 20 } elseif ($n.ok -and $n.reboot) { Finish 10 } elseif ($n.ok) { Finish 0 } elseif ($n.same) { Finish 11 } else { Finish 12 }
+}
+
+# ---- scoped snapshots for the expert and legacy workflows -------------------
+function Get-AllServiceNames {
+    return @(Get-Inventory 'serviceNames' {
+        $k = (Open-RegRoot 'HKLM').OpenSubKey('SYSTEM\CurrentControlSet\Services', $false)
+        foreach ($n in $k.GetSubKeyNames()) {
+            $s = $k.OpenSubKey($n, $false)
+            if (-not $s) { continue }
+            $t = $s.GetValue('Type'); $st = $s.GetValue('Start'); $s.Close()
+            if ($null -ne $st -and $null -ne $t -and ([int]$t -band 0x30)) { $n }
+        }
+    })
+}
+function Get-LegacyItems([string]$Labels) {
+    # Reads the routine's own "reg add/delete" and "sc config" lines from this
+    # file, so a legacy routine is backed up without a second hand-kept list.
+    $lines = [IO.File]::ReadAllLines([string]$env:DEX_SELF)
+    $set = @($Labels -split ',' | Where-Object { $_ })
+    $items = @{}; $skipped = 0; $plan = ''; $other = $false
+    foreach ($lab in $set) {
+        $on = $false; $found = $false
+        foreach ($raw in $lines) {
+            if ($raw -match '^:(?!:)\s*([A-Za-z0-9_]+)') { if ($on) { break }; if ($matches[1] -ieq $lab) { $on = $true; $found = $true }; continue }
+            if (-not $on -or $raw -match '^\s*(rem\b|echo\b|::)') { continue }
+            $l = [Environment]::ExpandEnvironmentVariables($raw)
+            foreach ($m in [regex]::Matches($l, '(?i)\breg(?:\.exe)?\s+(add|delete)\s+"?(HKLM|HKCU|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)\\([^"]+?)"?\s+(?:[^&|>]*?\s)?/(v\s+(?:"([^"]+)"|([^\s"]+))|ve\b)')) {
+                $root = if ($m.Groups[2].Value -match 'MACHINE|HKLM') { 'HKLM' } else { 'HKCU' }
+                $path = $root + '\' + $m.Groups[3].Value
+                $name = if ($m.Groups[5].Success) { $m.Groups[5].Value } elseif ($m.Groups[6].Success) { $m.Groups[6].Value } else { '' }
+                if (($path + $name) -match '[%!]') { $skipped++; continue }
+                $it = [pscustomobject]@{ t = 'reg'; p = $path; n = $name; want = $null; label = '' }
+                $items[(Get-ItemKey $it)] = $it
+            }
+            foreach ($m in [regex]::Matches($l, '(?i)(?:\bsc(?:\.exe)?\s+config\s+|call\s+:DisableService\s+)(?:"([^"]+)"|([^\s"]+))')) {
+                $name = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+                if ($name -match '[%!]') { $skipped++; continue }
+                $it = [pscustomobject]@{ t = 'svc'; p = ''; n = $name; want = $null; label = 'Service ' + $name }
+                $items[(Get-ItemKey $it)] = $it
+            }
+            foreach ($m in [regex]::Matches($l, '(?i)\bpowercfg(?:\.exe)?\s+[-/]set(ac|dc)valueindex\s+scheme_current\s+([\w-]+)\s+([\w-]+)')) {
+                if (-not $plan) { $plan = if ($script:Mock) { 'plan' } else { (Read-PowerItem).d } }
+                $it = [pscustomobject]@{ t = 'pcfg'; p = ($plan + '/' + $m.Groups[2].Value + '/' + $m.Groups[3].Value); n = $m.Groups[1].Value.ToLowerInvariant(); want = $null; label = 'Power ' + $m.Groups[3].Value + ' ' + $m.Groups[1].Value.ToUpperInvariant() }
+                $items[(Get-ItemKey $it)] = $it
+            }
+            foreach ($m in [regex]::Matches($l, '(?i)\bnetsh\s+int(?:erface)?\s+tcp\s+set\s+global\s+(\w+)=')) {
+                $name = $m.Groups[1].Value.ToLowerInvariant()
+                if (-not $TcpMap.ContainsKey($name)) { $other = $true; continue }
+                $it = [pscustomobject]@{ t = 'tcp'; p = ''; n = $name; want = $null; label = 'TCP ' + $name }
+                $items[(Get-ItemKey $it)] = $it
+            }
+            foreach ($m in [regex]::Matches($l, '(?i)\bschtasks(?:\.exe)?\s+/change\s+(?=[^&|]*/disable)[^&|]*?/tn\s+"([^"]+)"')) {
+                $tn = '\' + $m.Groups[1].Value.TrimStart('\'); $cut = $tn.LastIndexOf('\') + 1
+                if ($tn -match '[%!]') { $skipped++; continue }
+                $it = [pscustomobject]@{ t = 'task'; p = $tn.Substring(0, $cut); n = $tn.Substring($cut); want = $null; label = 'Task ' + $tn.Substring($cut) }
+                $items[(Get-ItemKey $it)] = $it
+            }
+            foreach ($m in [regex]::Matches($l, '(?i)\bcall\s+:DexCpuPcfg\s+([\w-]+)\s')) {
+                if (-not $plan) { $plan = if ($script:Mock) { 'plan' } else { (Read-PowerItem).d } }
+                $it = [pscustomobject]@{ t = 'pcfg'; p = ($plan + '/sub_processor/' + $m.Groups[1].Value); n = 'ac'; want = $null; label = 'Power ' + $m.Groups[1].Value + ' AC' }
+                $items[(Get-ItemKey $it)] = $it
+            }
+            foreach ($m in [regex]::Matches($l, '(?i)\bdism\s.*?/(?:enable|disable)-feature\s+/featurename:"([^"]+)"')) {
+                $it = [pscustomobject]@{ t = 'feat'; p = ''; n = $m.Groups[1].Value; want = $null; reboot = $true; label = 'Feature ' + $m.Groups[1].Value }
+                $items[(Get-ItemKey $it)] = $it
+            }
+            if ($l -match '(?i)\b(bcdedit|fsutil|Set-ItemProperty|New-ItemProperty|Remove-Item|Remove-AppxPackage|Set-Net\w+|Disable-\w+|Set-MMAgent|Add-MpPreference|advfirewall|setx)\b|^\s*(del|rd|rmdir)\s') { $other = $true }
+        }
+        if (-not $found) { throw ('Routine not found: ' + $lab) }
+    }
+    return [pscustomobject]@{ items = @($items.Values | Sort-Object { Get-ItemKey $_ }); skipped = $skipped; other = $other }
+}
+function Get-ScopeItems([string]$Scope) {
+    $out = @(); $skipped = 0; $other = $false
+    foreach ($s in @($Scope -split '\+' | Where-Object { $_ })) {
+        if ($s -eq 'ALL') { $x = Get-ScopeItems 'SETTINGS+SVC:wuauserv,BITS,WSearch+POWER+DEFENDER+BCD'; $out += $x.items; continue }
+        if ($s -eq 'SETTINGS') { foreach ($c in $CodeNames) { if ($c -ne 'DEFENDER_ON') { $out += @(Get-CodeItems $c | Where-Object { $_.t -eq 'reg' }) } }; continue }
+        if ($s -eq 'POWER') { $out += [pscustomobject]@{ t = 'power'; p = ''; n = ''; label = 'Active power plan' }; continue }
+        if ($s -eq 'BCD') { $b = [pscustomobject]@{ t = 'bcd'; p = ''; n = ''; label = 'Boot configuration (BCD)' }; $out += $b; continue }
+        if ($s -eq 'DEFENDER') { foreach ($n in 'DisableRealtimeMonitoring', 'DisableBehaviorMonitoring', 'DisableBlockAtFirstSeen', 'DisableIOAVProtection', 'DisableScriptScanning', 'MAPSReporting', 'SubmitSamplesConsent', 'EnableNetworkProtection', 'ScanAvgCPULoadFactor', 'CheckForSignaturesBeforeRunningScan', 'ScanOnlyIfIdleEnabled', 'EnableLowCpuPriority', 'ScanPurgeItemsAfterDelay', 'ExclusionPath', 'ExclusionProcess') { $out += [pscustomobject]@{ t = 'mp'; p = ''; n = $n; label = 'Defender ' + $n } }; continue }
+        if ($s -eq 'SVCALL') { foreach ($n in (Get-AllServiceNames)) { $out += [pscustomobject]@{ t = 'svc'; p = ''; n = $n; label = 'Service ' + $n } }; continue }
+        if ($s -like 'SVC:*') { foreach ($n in @($s.Substring(4) -split ',')) { $out += [pscustomobject]@{ t = 'svc'; p = ''; n = $n; label = 'Service ' + $n } }; continue }
+        if ($s -like 'FEAT:*') { foreach ($n in @($s.Substring(5) -split ',')) { $out += [pscustomobject]@{ t = 'feat'; p = ''; n = $n; reboot = $true; label = 'Feature ' + $n } }; continue }
+        if ($s -like 'TASKS:*') {
+            foreach ($n in @($s.Substring(6) -split ',')) {
+                foreach ($x in @(Get-Inventory ('tasks:' + $n) { Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ p = [string]$_.TaskPath; n = [string]$_.TaskName } } })) { $out += [pscustomobject]@{ t = 'task'; p = $x.p; n = $x.n; label = 'Task ' + $x.n } }
+            }
+            continue
+        }
+        if ($s -like 'TASKFILE:*') {
+            foreach ($l in [IO.File]::ReadAllLines($s.Substring(9))) { $tn = '\' + $l.Trim().TrimStart('\'); $cut = $tn.LastIndexOf('\') + 1; if ($tn.Length -gt $cut) { $out += [pscustomobject]@{ t = 'task'; p = $tn.Substring(0, $cut); n = $tn.Substring($cut); label = 'Task ' + $tn.Substring($cut) } } }
+            continue
+        }
+        if ($s -like 'FILE:*[*]*') { foreach ($f in @(Get-ChildItem -Path $s.Substring(5) -File -ErrorAction SilentlyContinue)) { $out += [pscustomobject]@{ t = 'file'; p = $f.FullName; n = ''; label = $f.Directory.Name + '\' + $f.Name } }; continue }
+        if ($s -like 'FILE:*') { $out += [pscustomobject]@{ t = 'file'; p = $s.Substring(5); n = ''; label = (Split-Path $s.Substring(5) -Leaf) }; continue }
+        if ($s -like 'REG:*') { $x = $s.Substring(4) -split '\|'; $out += [pscustomobject]@{ t = 'reg'; p = $x[0]; n = [string]$x[1]; label = '' }; continue }
+        if ($s -like 'LABEL:*') { $x = Get-LegacyItems $s.Substring(6); $out += $x.items; $skipped += $x.skipped; if ($x.other) { $other = $true }; continue }
+        throw ('Unknown snapshot scope ' + $s)
+    }
+    $u = [ordered]@{}
+    foreach ($i in $out) { $k = Get-ItemKey $i; if (-not $u.Contains($k)) { $u[$k] = $i } }
+    return [pscustomobject]@{ items = @($u.Values); skipped = $skipped; other = $other }
+}
+# A1 = title, A2 = scope, A3 = module, A4 = "partial" to accept unreadable parts
+function Invoke-Snapshot {
+    $title = if ($Arg1) { $Arg1 } else { 'Manual' }
+    $scope = if ($Arg2) { $Arg2 } else { 'ALL' }
+    $module = if ($Arg3) { $Arg3 } else { 'MANUAL' }
+    try { $sc = Get-ScopeItems $scope } catch { Finish 22 $_.Exception.Message; return }
+    if (-not $sc.items.Count) { Finish 22 'Nothing to capture for this operation'; return }
+    $caps = @(); $bad = @()
+    foreach ($i in $sc.items) {
+        $b = Read-Item $i
+        if ($b.s -eq 'failed') { $bad += ((Get-ItemLabel $i) + ': ' + $b.d) }
+        $caps += [pscustomobject]@{ item = $i; before = $b }
+    }
+    if ($bad.Count) {
+        foreach ($b in @($bad | Select-Object -First 4)) { Say ($cWn + 'Not captured: ' + $cU + $b) }
+        if ($bad.Count -gt 4) { Note ('and ' + ($bad.Count - 4) + ' more') }
+        if ($Arg4 -ne 'partial' -or $bad.Count -eq $caps.Count) { Finish 22 ($bad.Count.ToString() + ' required item(s) could not be captured'); Add-History $module $title 22 '' $bad[0]; return }
+    }
+    try { $dir = Save-Snapshot $caps $module $title $scope } catch { Finish 22 $_.Exception.Message; Add-History $module $title 22 '' $_.Exception.Message; return }
+    Say ($cOk + 'Snapshot saved and verified: ' + $cU + (Split-Path $dir -Leaf) + ' (' + ($caps.Count - $bad.Count) + ' items)')
+    if ($sc.skipped) { Note ($sc.skipped.ToString() + ' per-device value(s) of this routine are chosen at run time and are not covered.') }
+    if ($sc.other) { Note 'File cleanup and one-off commands of this routine cannot be undone from here.' }
+    if ($bad.Count) { $script:RC = 21; Say ($cWn + 'This snapshot is PARTIAL: ' + $bad.Count + ' item(s) cannot be restored from it.' + $cU) } else { $script:RC = 0 }
+}
+# Records what a legacy routine changed, so undo touches only that.
+function Invoke-Seal {
+    $f = Join-Path $StateDir 'latest_snapshot.txt'
+    if (-not [IO.File]::Exists($f)) { $script:RC = 20; return }
+    $dir = [IO.File]::ReadAllText($f).Trim()
+    try { $doc = Open-Snapshot $dir } catch { Finish 20 $_.Exception.Message; return }
+    if (-not $doc) { $script:RC = 20; return }
+    $m = Save-After $dir @($doc.items)
+    $chg = 0
+    foreach ($r in @($doc.items)) { if (-not (Test-SameState $m[(Get-ItemKey $r)] $r.before)) { $chg++ } }
+    if ($chg -eq 0) { Write-TextSafe (Join-Path $dir 'restore.json') '{"status":"nothing-changed"}' }
+    Note ($chg.ToString() + ' covered setting(s) changed. Undo: Backup / Restore > Undo a change.')
+    Add-History ([string]$doc.module) ([string]$doc.title) $(if ($chg) { 0 } else { 11 }) (Split-Path $dir -Leaf) ($chg.ToString() + ' settings changed')
+    $script:RC = 0
+}
+function Invoke-Restore {
+    $dir = [string]$env:DEX_RESTORE_PATH
+    if (-not $dir -or -not [IO.Directory]::Exists($dir)) { Finish 33 'Snapshot folder was not found'; return }
+    if ([IO.File]::Exists((Join-Path $dir 'state.json'))) { $r = Restore-Snapshot $dir $Arg1 ($Arg2 -eq 'force') } else { $r = Restore-LegacySnapshot $dir $Arg1 }
+    Finish $r.code $r.detail
+    Add-History 'RESTORE' $(if ($Arg1) { 'Module ' + $Arg1 } else { 'Snapshot' }) $r.code (Split-Path $dir -Leaf) $r.detail
+}
+
+# ---- undo list --------------------------------------------------------------
+function Get-OpenChanges([string]$Module = '') {
+    $out = @()
+    if (-not [IO.Directory]::Exists($BackupDir)) { return $out }
+    foreach ($d in @(Get-ChildItem -LiteralPath $BackupDir -Directory -Filter 'Managed_*' | Sort-Object Name -Descending)) {
+        if (-not [IO.File]::Exists((Join-Path $d.FullName 'after.json'))) { continue }
+        $rj = Join-Path $d.FullName 'restore.json'
+        if ([IO.File]::Exists($rj)) { try { $r = Read-Json $rj; if ([int]$r.code -ne 32) { continue } } catch { continue } }
+        try { $doc = Read-Json (Join-Path $d.FullName 'state.json') } catch { continue }
+        if ($Module -and $doc.module -ne $Module) { continue }
+        $out += [pscustomobject]@{ dir = $d.FullName; module = [string]$doc.module; title = [string]$doc.title; created = [string]$doc.created; count = [int]$doc.count }
+    }
+    return $out
+}
+function Show-Changes([string]$Module) {
+    $rows = @(Get-OpenChanges $Module | Select-Object -First 25)
+    Save-Selection 'undo' $rows
+    if (-not $rows.Count) { Note 'No Dex change is waiting to be undone.'; $script:RC = 11; return }
+    Note ('#    WHEN                 AREA      CHANGE')
+    $i = 0
+    foreach ($r in $rows) { $i++; Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut ($r.created -replace 'T', ' ') 21) + (Cut $r.module 10) + (Cut $r.title 40)) }
+    $script:RC = 0
+}
+function Invoke-Undo([string]$Index, [bool]$Force) {
+    $row = Get-Selection 'undo' $Index
+    if (-not $row) { Finish 50 'Choose a number from the list'; return }
+    Say ('Undoing: ' + $row.title)
+    $r = Restore-Snapshot $row.dir '' $Force
+    Finish $r.code $r.detail
+    Add-History $row.module ('Undo ' + $row.title) $r.code (Split-Path $row.dir -Leaf) $r.detail
+}
+function Invoke-UndoAll([string]$Module) {
+    $rows = @(Get-OpenChanges $Module)
+    if (-not $rows.Count) { Finish 11 'nothing to undo'; return }
+    $worst = 30; $reboot = $false
+    # Newest first, so stacked changes to one value unwind to the original.
+    foreach ($row in $rows) {
+        $r = Restore-Snapshot $row.dir '' $false $true
+        Say ((Cut $row.title 46) + (ColorFor $r.code) + $RcText[$r.code] + $cU)
+        Add-History $row.module ('Undo ' + $row.title) $r.code (Split-Path $row.dir -Leaf) $r.detail
+        if ($r.code -eq 31) { $reboot = $true }
+        if ($r.code -in 32, 33) { $worst = 32 }
+    }
+    if ($worst -eq 30 -and $reboot) { $worst = 31 }
+    Finish $worst
+}
+function Show-History([string]$Module = '') {
+    $f = Join-Path $StateDir 'history.jsonl'
+    if (-not [IO.File]::Exists($f)) { Note 'No change was recorded yet.'; $script:RC = 11; return }
+    $rows = @([IO.File]::ReadAllLines($f) | Where-Object { $_ -and (-not $Module -or $_.Contains('"module":"' + $Module + '"')) } | Select-Object -Last 30)
+    if (-not $rows.Count) { Note 'No change was recorded yet.'; $script:RC = 11; return }
+    Note 'WHEN                 AREA      CHANGE                        RESULT'
+    foreach ($l in $rows) { try { $r = $l | ConvertFrom-Json; Say ((Cut ($r.time -replace 'T', ' ') 21) + (Cut $r.module 10) + (Cut $r.title 30) + (ColorFor ([int]$r.code)) + $r.status + $cU) } catch { continue } }
+    $script:RC = 0
+}
+
+# ---- plans: preview first, apply after the user confirms --------------------
+function New-Plan([string]$Module, [string]$Title, [string]$Risk, [bool]$Exp, $Items, [string]$Benefit, [string]$Side, [string]$Compat = 'Detected on this system', [string]$Limits = 'Dex puts back the exact previous values') {
+    return [pscustomobject]@{ module = $Module; title = $Title; risk = $Risk; exp = $Exp; items = @($Items); benefit = $Benefit; side = $Side; compat = $Compat; limits = $Limits }
+}
+function SayWrap([string]$Head, [string]$Text) {
+    $w = 60; $line = ''; $first = $true
+    foreach ($word in ($Text -split '\s+')) {
+        if (($line + ' ' + $word).Length -gt $w) { Say ($cG + $(if ($first) { Cut $Head 14 } else { ' ' * 14 }) + $cU + $line); $first = $false; $line = $word } else { $line = ($line + ' ' + $word).Trim() }
+    }
+    Say ($cG + $(if ($first) { Cut $Head 14 } else { ' ' * 14 }) + $cU + $line)
+}
+function Show-Plan($Plan) {
+    Say ((RiskTag $Plan.risk $Plan.exp) + ' ' + $cA + $Plan.title + $cU)
+    Say
+    $need = 0; $reboot = $false; $fail = ''; $gone = ''
+    foreach ($it in $Plan.items) {
+        $cur = Read-Item $it
+        if ($cur.s -eq 'failed') { if (-not $fail) { $fail = (Get-ItemLabel $it) + ': ' + $cur.d } }
+        if ($cur.s -eq 'absent' -and $it.t -in 'svc', 'pnp', 'task', 'mp', 'feat' -and -not $it.opt) { $gone = Get-ItemLabel $it }
+        $same = Test-SameState $cur $it.want
+        if (-not $same) { $need++; if ($it.reboot) { $reboot = $true } }
+        Say ($cG + (Cut (Get-ItemLabel $it) 34) + $cU + (Show-State $cur) + $(if ($same) { $cG + ' (no change)' + $cU } else { $cA + ' -> ' + $cU + (Show-State $it.want) }))
+    }
+    Say
+    if ($fail) { Finish 22 ('current state could not be read - ' + $fail); return }
+    if ($gone) { Finish 12 ($gone + ' does not exist on this system'); return }
+    if ($need -eq 0) { Finish 11; return }
+    SayWrap 'Benefit' $Plan.benefit
+    SayWrap 'Side effects' $Plan.side
+    SayWrap 'Compatibility' $Plan.compat
+    SayWrap 'Restart' $(if ($reboot) { 'Needed for the change to start' } else { 'Not needed' })
+    SayWrap 'Undo' $Plan.limits
+    if ($Plan.exp) { Say ($cEx + 'EXPERIMENTAL: the result depends on your hardware, driver and Windows build. Measure it.' + $cU) }
+    Write-TextSafe (Join-Path $StateDir 'plan.json') (ConvertTo-Json -InputObject $Plan -Depth 10)
+    $script:RC = if ($Plan.exp -or $Plan.risk -in 'HIGH', 'CRIT') { 41 } else { 40 }
+}
+function Invoke-PlanApply {
+    $f = Join-Path $StateDir 'plan.json'
+    if (-not [IO.File]::Exists($f)) { Finish 50 'There is no prepared plan'; return }
+    $p = Read-Json $f
+    [IO.File]::Delete($f)
+    $r = Invoke-Items @($p.items) ([string]$p.module) ([string]$p.title)
+    Finish $r.code $r.detail
+    Add-History ([string]$p.module) ([string]$p.title) $r.code $(if ($r.dir) { Split-Path $r.dir -Leaf } else { '' }) $r.detail
+}
+function Invoke-RollbackLast {
+    $f = Join-Path $StateDir 'latest_snapshot.txt'
+    if (-not [IO.File]::Exists($f)) { Finish 33 'No snapshot is registered'; return }
+    $d = [IO.File]::ReadAllText($f).Trim()
+    $r = Restore-Snapshot $d
+    Finish $r.code $r.detail
+    Add-History 'RESTORE' 'Roll back partial change' $r.code (Split-Path $d -Leaf) $r.detail
+}
+function Deny([int]$Code, [string]$Why) { Finish $Code $Why; $f = Join-Path $StateDir 'plan.json'; if ([IO.File]::Exists($f)) { [IO.File]::Delete($f) } }
+
+# ---- optional devices (allow-list) -------------------------------------------
+# Only these InstanceId patterns can be disabled here. Everything else, such as
+# ACPI, the AMD PSP, Intel ME, timers, DMA, buses, storage, input, display and
+# network adapters, stays protected: names are localized and shared, ids are not.
+$DeviceRules = @(
+    [pscustomobject]@{ like = 'SWD\MMDEVAPI\MicrosoftGSWavetableSynth*'; name = 'GS Wavetable MIDI synth'; risk = 'LOW'; exp = $false; side = 'MIDI files have no sound.'; why = 'Removes an unused software MIDI output.' }
+    [pscustomobject]@{ like = 'ROOT\KDNIC\*'; name = 'Kernel debug network adapter'; risk = 'LOW'; exp = $false; side = 'Network kernel debugging stops working.'; why = 'Removes a virtual adapter used only by driver developers.' }
+    [pscustomobject]@{ like = 'ROOT\RDPBUS\*'; name = 'Remote Desktop device redirector'; risk = 'MOD'; exp = $false; side = 'Remote Desktop sessions to this PC cannot use local drives or printers.'; why = 'Removes a bus that only Remote Desktop uses.' }
+    [pscustomobject]@{ like = 'ROOT\VDRVROOT\*'; name = 'Virtual drive enumerator'; risk = 'MOD'; exp = $false; side = 'ISO, VHD and VHDX files can no longer be mounted.'; why = 'Removes a bus used only for mounted images.' }
+    [pscustomobject]@{ like = 'SWD\MSRRAS\*'; name = 'WAN miniport (VPN)'; risk = 'HIGH'; exp = $false; side = 'Windows VPN and dial-up connections stop working.'; why = 'Removes an idle VPN adapter.' }
+    [pscustomobject]@{ like = 'HDAUDIO\FUNC_01&VEN_10DE*'; name = 'NVIDIA HDMI/DP audio'; risk = 'MOD'; exp = $false; side = 'No sound through the monitor, TV or receiver connected to the GPU.'; why = 'Removes an unused audio driver that can add DPC work.' }
+    [pscustomobject]@{ like = 'HDAUDIO\FUNC_01&VEN_1002*'; name = 'AMD HDMI/DP audio'; risk = 'MOD'; exp = $false; side = 'No sound through the monitor, TV or receiver connected to the GPU.'; why = 'Removes an unused audio driver that can add DPC work.' }
+    [pscustomobject]@{ like = 'ACPI\PNP0103\*'; name = 'High Precision Event Timer'; risk = 'HIGH'; exp = $true; side = 'Can cause stutter, wrong timing or no change at all. Modern Windows uses the CPU TSC and rarely touches HPET.'; why = 'May lower timer overhead on a few older boards.' }
+)
+function Get-DeviceRule([string]$Id) {
+    foreach ($r in $DeviceRules) { if ($Id -like $r.like) { return $r } }
+    return $null
+}
+function Get-DeviceRows {
+    return @(Get-Inventory 'devices' {
+        Get-PnpDevice -PresentOnly -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ id = [string]$_.InstanceId; name = [string]$_.FriendlyName; cls = [string]$_.Class; maker = [string]$_.Manufacturer; problem = [int]$_.ConfigManagerErrorCode } }
+    })
+}
+function Show-Devices {
+    $all = @(Get-DeviceRows)
+    $rows = @($all | Where-Object { Get-DeviceRule $_.id } | Sort-Object name)
+    Save-Selection 'device' $rows
+    Note ($all.Count.ToString() + ' devices found, ' + ($all.Count - $rows.Count) + ' protected, ' + $rows.Count + ' optional.')
+    Say
+    if (-not $rows.Count) { Note 'No optional device exists on this PC.'; $script:RC = 12; return }
+    Note '#    DEVICE                                  STATE      RISK'
+    $i = 0
+    foreach ($d in $rows) {
+        $i++; $r = Get-DeviceRule $d.id
+        $st = if ($d.problem -eq 22) { $cWn + 'Disabled   ' + $cU } else { $cOk + 'Enabled    ' + $cU }
+        Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $d.name 40) + $st + (RiskTag $r.risk $r.exp))
+    }
+    $script:RC = 0
+}
+function New-DevicePlan([string]$Index) {
+    $d = Get-Selection 'device' $Index
+    if (-not $d) { Deny 50 'Choose a number from the list'; return }
+    $r = Get-DeviceRule $d.id
+    if (-not $r) { Deny 12 'This device is protected'; return }
+    $off = ([int]$d.problem -ne 22)
+    $it = [pscustomobject]@{ t = 'pnp'; p = ''; n = $d.id; want = (New-State 'present' 'Device' $(if ($off) { 'Disabled' } else { 'Enabled' })); label = $d.name }
+    if ($off) { Show-Plan (New-Plan 'DEVICE' ('Disable ' + $d.name) $r.risk $r.exp @($it) $r.why $r.side) }
+    else { Show-Plan (New-Plan 'DEVICE' ('Enable ' + $d.name) 'LOW' $false @($it) 'Brings the device back.' 'None expected.') }
+}
+
+# ---- live service and process auditor -----------------------------------------
+# Categories come from a reviewed list. A Microsoft service that is not on the
+# list is shown as "Windows" and stays read-only: running is not the same as waste.
+$SvcCats = @(
+    [pscustomobject]@{ key = 'telemetry'; title = 'Telemetry'; risk = 'LOW'; like = 'DiagTrack dmwappushservice diagsvc diagnosticshub.* WerSvc wercplsupport PcaSvc DPS WdiServiceHost WdiSystemHost NvTelemetryContainer'; side = 'Error reports, troubleshooters and some diagnostics stop working.' }
+    [pscustomobject]@{ key = 'print'; title = 'Printing and scanning'; risk = 'MOD'; like = 'Spooler PrintNotify PrintDeviceConfigurationService PrintScanBrokerService PrintWorkflowUserSvc stisvc WiaRpc Fax'; side = 'Printers, print to PDF, scanners or fax stop working.' }
+    [pscustomobject]@{ key = 'bluetooth'; title = 'Bluetooth'; risk = 'MOD'; like = 'bthserv BTAGService BthAvctpSvc BluetoothUserService'; side = 'Bluetooth keyboards, mice, controllers and headsets disconnect.' }
+    [pscustomobject]@{ key = 'xbox'; title = 'Xbox and gaming'; risk = 'MOD'; like = 'XblAuthManager XblGameSave XboxGipSvc XboxNetApiSvc GamingServices GamingServicesNet GameInputSvc BcastDVRUserService CaptureService'; side = 'Game Pass, Xbox sign-in, cloud saves, some controllers or Game Bar capture stop working.' }
+    [pscustomobject]@{ key = 'sync'; title = 'Sync and phone'; risk = 'MOD'; like = 'OneSyncSvc CDPSvc CDPUserSvc PimIndexMaintenanceSvc UnistoreSvc UserDataSvc MessagingService PhoneSvc SmsRouter PushToInstall WpnService WpnUserService OneDrive*'; side = 'Mail, calendar, Phone Link, notifications or cross-device features stop updating.' }
+    [pscustomobject]@{ key = 'remote'; title = 'Remote access'; risk = 'MOD'; like = 'RemoteRegistry TermService SessionEnv UmRdpService WinRM RemoteAccess RasMan RasAuto SstpSvc ssh-agent WebClient'; side = 'Remote Desktop, VPN connections or remote administration stop working.' }
+    [pscustomobject]@{ key = 'optional'; title = 'Optional Windows features'; risk = 'MOD'; like = 'MapsBroker lfsvc RetailDemo wisvc WalletService WSearch SysMain AJRouter CscService TapiSrv shpamsvc TieringEngineService SharedAccess icssvc WMPNetworkSvc upnphost SSDPSRV lltdsvc fdPHost FDResPub p2pimsvc p2psvc PNRPsvc PNRPAutoReg PeerDistSvc HvHost vmic* SensorService SensorDataService SensrSvc SEMgrSvc WpcMonSvc AarSvc GraphicsPerfSvc SNMPTrap workfolderssvc'; side = 'The Windows feature with that name stops working until you undo it.' }
+)
+$OemPattern = '(?i)\b(HP|Hewlett|Dell|Lenovo|ASUS\w*|Acer|MSI|Micro-Star|Gigabyte|Razer|Logitech|Corsair|SteelSeries|Alienware|Samsung|Armoury|Nahimic|A-Volute|Rivet|Killer)\b'
+function Get-SvcCategory($S) {
+    $b = Get-SvcBase $S.name
+    if (Test-SvcLocked $S.name) { return [pscustomobject]@{ key = 'locked'; title = 'Protected'; risk = 'CRIT'; side = '' } }
+    foreach ($c in $SvcCats) { foreach ($p in ($c.like -split ' ')) { if ($b -like $p) { return $c } } }
+    if ($S.company -and $S.company -notmatch '(?i)microsoft') {
+        if (($S.company + ' ' + $S.display) -match $OemPattern) { return [pscustomobject]@{ key = 'oem'; title = 'Manufacturer software'; risk = 'MOD'; side = 'Fan control, RGB, macros, hotkeys or updates of that brand may stop.' } }
+        return [pscustomobject]@{ key = 'third'; title = 'Third-party'; risk = 'HIGH'; side = 'The program that installed it can stop working, updating or being licensed.' }
+    }
+    return [pscustomobject]@{ key = 'windows'; title = 'Windows, not reviewed'; risk = 'HIGH'; side = '' }
+}
+function Get-ServiceRows {
+    return @(Get-Inventory 'services' {
+        $cim = @(Get-CimInstance Win32_Service -ErrorAction Stop)
+        $perPid = @{}; foreach ($s in $cim) { if ($s.ProcessId) { $perPid[[int]$s.ProcessId] = 1 + [int]$perPid[[int]$s.ProcessId] } }
+        $proc = @{}; foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) { $proc[$p.Id] = $p }
+        $needs = @{}; $used = @{}
+        foreach ($s in $cim) {
+            $d = @(); $k = Read-Item ([pscustomobject]@{ t = 'reg'; p = ('HKLM\SYSTEM\CurrentControlSet\Services\' + $s.Name); n = 'DependOnService' })
+            if ($k.s -eq 'present') { $d = @($k.d | Where-Object { $_ }) }
+            $needs[$s.Name] = $d
+            foreach ($x in $d) { $used[$x.ToLowerInvariant()] = @($used[$x.ToLowerInvariant()]) + $s.Name }
+        }
+        foreach ($s in $cim) {
+            $path = [string]$s.PathName; $dll = Read-Item ([pscustomobject]@{ t = 'reg'; p = ('HKLM\SYSTEM\CurrentControlSet\Services\' + $s.Name + '\Parameters'); n = 'ServiceDll' })
+            $file = if ($dll.s -eq 'present') { [Environment]::ExpandEnvironmentVariables([string]$dll.d) } elseif ($path -match '^"([^"]+)"') { $matches[1] } elseif ($path -match '^(.+?\.exe)\b') { $matches[1] } else { '' }
+            $co = ''
+            if ($file) { try { $co = [string][Diagnostics.FileVersionInfo]::GetVersionInfo($file).CompanyName } catch { $co = '' } }
+            $pr = if ($s.ProcessId) { $proc[[int]$s.ProcessId] } else { $null }; $shared = ([int]$perPid[[int]$s.ProcessId] -gt 1)
+            [pscustomobject]@{
+                name = $s.Name; display = [string]$s.DisplayName; desc = [string]$s.Description; state = [string]$s.State; mode = $(if ($s.StartMode -eq 'Auto') { if ($s.DelayedAutoStart) { 'AutomaticDelayed' } else { 'Automatic' } } else { [string]$s.StartMode })
+                company = $co; path = $file; needs = @($needs[$s.Name]); usedby = @($used[$s.Name.ToLowerInvariant()] | Where-Object { $_ }); shared = $shared
+                mem = $(if ($pr -and -not $shared) { [math]::Round($pr.WorkingSet64 / 1MB, 1) } else { $null }); cpu = $(if ($pr -and -not $shared -and $null -ne $pr.CPU) { [math]::Round($pr.CPU, 1) } else { $null })
+            }
+        }
+    })
+}
+function Get-SvcCatList {
+    $o = @($SvcCats | ForEach-Object { [pscustomobject]@{ key = $_.key; title = $_.title } })
+    $o += [pscustomobject]@{ key = 'oem'; title = 'Manufacturer software' }, [pscustomobject]@{ key = 'third'; title = 'Third-party' }
+    $o += [pscustomobject]@{ key = 'windows'; title = 'Windows, not reviewed (view)' }, [pscustomobject]@{ key = 'locked'; title = 'Protected (view)' }
+    return $o
+}
+function Show-ServiceSummary {
+    $rows = @(Get-ServiceRows)
+    Write-TextSafe (Join-Path $StateDir 'services.json') (ConvertTo-Json -InputObject $rows -Depth 5 -Compress)
+    $all = @{}; $run = @{}
+    foreach ($r in $rows) { $c = (Get-SvcCategory $r).key; $all[$c] = 1 + [int]$all[$c]; if ($r.state -eq 'Running') { $run[$c] = 1 + [int]$run[$c] } }
+    Note ('#    CATEGORY                      INSTALLED  RUNNING')
+    $i = 0
+    foreach ($c in Get-SvcCatList) { $i++; Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $c.title 30) + (Cut ([string][int]$all[$c.key]) 11) + [int]$run[$c.key]) }
+    Say
+    Note 'A running service is not a problem by itself. Most idle services use no CPU.'
+    $script:RC = 0
+}
+function Show-ServiceList([string]$Index) {
+    $cats = @(Get-SvcCatList)
+    $f = Join-Path $StateDir 'services.json'
+    if ($Index -notmatch '^\d{1,2}$' -or [int]$Index -lt 1 -or [int]$Index -gt $cats.Count -or -not [IO.File]::Exists($f)) { Finish 50 'Choose a category number'; return }
+    $cat = $cats[[int]$Index - 1]
+    $rows = @(Read-Json $f | ForEach-Object { $_ } | Where-Object { (Get-SvcCategory $_).key -eq $cat.key } | Sort-Object @{ e = { $_.state -ne 'Running' } }, display)
+    Save-Selection 'svc' $rows
+    Say ($cA + $cat.title + $cU)
+    if (-not $rows.Count) { Note 'No service of this category exists here.'; $script:RC = 12; return }
+    Note '#    SERVICE                           START        STATE      MEMORY'
+    $i = 0
+    foreach ($r in $rows) {
+        $i++
+        $m = if ($null -ne $r.mem) { ([string]$r.mem) + ' MB' } elseif ($r.state -eq 'Running') { 'shared' } else { '-' }
+        Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $r.display 34) + (Cut ($r.mode -replace 'AutomaticDelayed', 'Delayed') 13) + $(if ($r.state -eq 'Running') { $cOk } else { $cG }) + (Cut $r.state 11) + $cU + $m)
+    }
+    $script:RC = 0
+}
+function Show-ServiceDetail([string]$Index) {
+    $r = Get-Selection 'svc' $Index
+    if (-not $r) { Finish 50 'Choose a number from the list'; return }
+    $c = Get-SvcCategory $r
+    Say ($cA + $r.display + $cU + '  (' + $r.name + ')')
+    SayWrap 'Does' $(if ($r.desc) { $r.desc } else { 'No description was provided by its maker' })
+    SayWrap 'Maker' $(if ($r.company) { $r.company } else { 'Unknown' })
+    SayWrap 'Category' $c.title
+    SayWrap 'State' ($r.state + ', start type ' + $r.mode)
+    SayWrap 'Uses' $(if ($null -ne $r.mem) { ([string]$r.mem) + ' MB now' + $(if ($null -ne $r.cpu) { ', ' + $r.cpu + ' s of CPU since it started' } else { '' }) } elseif ($r.state -eq 'Running') { 'Shares a process with other services, so its own use cannot be measured' } else { 'Nothing, it is stopped' })
+    SayWrap 'Needs' $(if (@($r.needs | Where-Object { $_ }).Count) { @($r.needs) -join ', ' } else { 'Nothing' })
+    SayWrap 'Needed by' $(if (@($r.usedby | Where-Object { $_ }).Count) { @($r.usedby) -join ', ' } else { 'No installed service' })
+    if ($c.key -in 'locked', 'windows') {
+        Say
+        Say ($cWn + $(if ($c.key -eq 'locked') { 'Protected: Windows, security or sign-in needs it. Dex will not change it.' } else { 'Not reviewed by Dex: shown for information only.' }) + $cU)
+        $script:RC = 12; return
+    }
+    $script:RC = 0
+}
+function New-ServicePlan([string]$Index, [string]$Mode) {
+    $r = Get-Selection 'svc' $Index
+    if (-not $r -or $Mode -notin 'Disabled', 'Manual') { Deny 50 'Choose a number from the list'; return }
+    $c = Get-SvcCategory $r
+    if ($c.key -in 'locked', 'windows') { Deny 12 'This service is protected or not reviewed'; return }
+    $dep = @($r.usedby | Where-Object { $_ })
+    $lock = @($dep | Where-Object { Test-SvcLocked $_ })
+    if ($lock.Count) { Deny 12 ('A protected service needs it: ' + ($lock -join ', ')); return }
+    # Per-user services run as Name_1a2b3c: the template without the suffix holds
+    # the start type for the next sign-in.
+    $base = Get-SvcBase $r.name
+    $it = Svc $base $Mode ($base -eq $r.name -and $r.state -eq 'Running' -and $Mode -eq 'Disabled')
+    if ($base -ne $r.name) { $it = With-Reboot $it }
+    $side = $c.side + $(if ($dep.Count) { ' These services need it too: ' + ($dep -join ', ') + '.' } else { '' })
+    $ben = if ($null -ne $r.mem) { 'Frees about ' + $r.mem + ' MB while it would run. No FPS gain is promised.' } else { 'Less background activity. No FPS gain is promised.' }
+    Show-Plan (New-Plan 'SERVICES' ($(if ($Mode -eq 'Disabled') { 'Disable ' } else { 'Start on demand: ' }) + $r.display) $(if ($Mode -eq 'Manual') { 'LOW' } else { $c.risk }) $false @($it) $ben $side)
+}
+$ProcLock = '(?i)^(system|idle|registry|smss|csrss|wininit|winlogon|services|lsass|lsaiso|svchost|fontdrvhost|dwm|explorer|sihost|taskhostw|ctfmon|runtimebroker|shellexperiencehost|startmenuexperiencehost|searchhost|searchapp|textinputhost|audiodg|spoolsv|wudfhost|conhost|openconsole|windowsterminal|cmd|powershell|pwsh|msmpeng|nissrv|mpdefendercoreservice|securityhealthservice|securityhealthsystray|smartscreen|memory compression|secure system|trustedinstaller|tiworker|msiexec|vgc|vgtray|easyanticheat.*|beservice.*|faceit.*)$'
+function Show-Processes {
+    $rows = @(Get-Inventory 'processes' {
+        $svcPids = @(Get-CimInstance Win32_Service -Filter 'ProcessId>0' -ErrorAction Stop | ForEach-Object { [int]$_.ProcessId })
+        $me = (Get-Process -Id $PID).SessionId
+        Get-Process | Where-Object { $_.SessionId -eq $me -and $svcPids -notcontains $_.Id } | ForEach-Object {
+            $st = ''; $co = ''
+            try { $st = $_.StartTime.ToUniversalTime().Ticks.ToString(); $co = [string]$_.Company } catch { $st = '' }
+            [pscustomobject]@{ name = $_.ProcessName; id = $_.Id; start = $st; company = $co; mem = [math]::Round($_.WorkingSet64 / 1MB, 1); window = [bool]$_.MainWindowTitle }
+        }
+    })
+    $ok = @($rows | Where-Object { $_.name -notmatch $ProcLock -and $_.name -notmatch $GuardSvc -and $_.start -and $_.company -notmatch '(?i)^Microsoft' } | Sort-Object mem -Descending | Select-Object -First 30)
+    Save-Selection 'proc' $ok
+    Note ($rows.Count.ToString() + ' processes in your session. Windows, security, anticheat and service processes')
+    Note 'are not listed, and neither are Microsoft programs.'
+    Say
+    if (-not $ok.Count) { Note 'No eligible process is running.'; $script:RC = 12; return }
+    Note '#    PROCESS                   MAKER                     MEMORY      WINDOW'
+    $i = 0
+    foreach ($r in $ok) { $i++; Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $r.name 26) + (Cut $r.company 26) + (Cut (([string]$r.mem) + ' MB') 12) + $(if ($r.window) { $cWn + 'open' + $cU } else { '-' })) }
+    $script:RC = 0
+}
+function Stop-ListedProcess([string]$Index) {
+    $r = Get-Selection 'proc' $Index
+    if (-not $r -or $r.name -match $ProcLock -or $r.name -match $GuardSvc) { Finish 50 'Choose a number from the list'; return }
+    if ($script:Mock) {
+        $script:Mock.inv['processes'] = @($script:Mock.inv['processes'] | Where-Object { $_.id -ne $r.id }); Save-Mock
+        Finish 0 ($r.name + ' ended'); return
+    }
+    Assert-RealWrite
+    $p = Get-Process -Id $r.id -ErrorAction SilentlyContinue
+    if (-not $p) { Finish 11 'It had already closed'; return }
+    # The id can be reused, so the name and the start time must match as well.
+    if ($p.ProcessName -ne $r.name -or $p.StartTime.ToUniversalTime().Ticks.ToString() -ne $r.start) { Finish 20 'That process number now belongs to another program'; return }
+    try { $p.Kill(); [void]$p.WaitForExit(5000) } catch { Finish 20 $_.Exception.Message; return }
+    if (-not $p.HasExited) { Finish 20 'It did not close'; return }
+    Finish 0 ($r.name + ' ended until you or Windows start it again')
+    Add-History 'PROCESS' ('End ' + $r.name) 0
+}
+
+# ---- network adapters -----------------------------------------------------------
+$NetClass = 'HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
+function Get-AdapterRows {
+    return @(Get-Inventory 'adapters' {
+        $map = @{}
+        $k = (Open-RegRoot 'HKLM').OpenSubKey($NetClass.Substring(5), $false)
+        foreach ($n in $k.GetSubKeyNames()) {
+            if ($n -notmatch '^\d{4}$') { continue }
+            $s = $k.OpenSubKey($n, $false)
+            if ($s) { $g = [string]$s.GetValue('NetCfgInstanceId'); if ($g) { $map[$g] = $n }; $s.Close() }
+        }
+        Get-NetAdapter -Physical -ErrorAction Stop | Sort-Object Name | ForEach-Object {
+            [pscustomobject]@{ name = [string]$_.Name; desc = [string]$_.InterfaceDescription; guid = [string]$_.InterfaceGuid; sub = [string]$map[[string]$_.InterfaceGuid]; state = [string]$_.Status; speed = [string]$_.LinkSpeed; wifi = ([int]$_.NdisPhysicalMedium -eq 9); driver = [string]$_.DriverVersion; date = [string]$_.DriverDate; maker = [string]$_.DriverProvider }
+        }
+    })
+}
+function Get-AdapterProps($A) {
+    return @(Get-Inventory ('props:' + $A.guid) {
+        Get-NetAdapterAdvancedProperty -Name $A.name -ErrorAction Stop | Where-Object { $_.RegistryKeyword } | ForEach-Object {
+            [pscustomobject]@{ key = [string]$_.RegistryKeyword; name = [string]$_.DisplayName; value = [string](@($_.RegistryValue) -join ','); show = [string]$_.DisplayValue; def = [string]$_.DefaultRegistryValue; valid = @($_.ValidRegistryValues | ForEach-Object { [string]$_ }); texts = @($_.ValidDisplayValues | ForEach-Object { [string]$_ }); min = [string]$_.NumericParameterMinValue; max = [string]$_.NumericParameterMaxValue; step = [string]$_.NumericParameterStepValue }
+        }
+    })
+}
+function Show-Adapters {
+    $rows = @(Get-AdapterRows | Where-Object { $_.sub })
+    Save-Selection 'adapter' $rows
+    if (-not $rows.Count) { Note 'No physical network adapter was found.'; $script:RC = 12; return }
+    $i = 0
+    foreach ($a in $rows) {
+        $i++
+        Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $a.name 22) + (Cut $(if ($a.wifi) { 'Wi-Fi' } else { 'Ethernet' }) 10) + $(if ($a.state -eq 'Up') { $cOk + (Cut ('Up ' + $a.speed) 18) } else { $cG + (Cut $a.state 18) }) + $cU)
+        Note ('     ' + $a.desc + ', driver ' + $a.driver + ' ' + $a.date)
+    }
+    $script:RC = 0
+}
+function Use-Adapter([string]$Index) {
+    $a = Get-Selection 'adapter' $Index
+    if (-not $a) { Finish 50 'Choose a number from the list'; return }
+    Save-Selection 'curadapter' @($a); $script:RC = 0
+}
+function Get-NetTopic([string]$Key) {
+    switch -Regex ($Key) {
+        '^\*InterruptModeration' { return 'Groups interrupts. Off = lower delay, more CPU use' }
+        '^\*(.*Idle|SelectiveSuspend|DeviceSleep)|EEE|Green|PowerSav|GigaLite|ULP|Aspm' { return 'Power saving. Off = steadier link, more power' }
+        '^\*(Lso|Uso)' { return 'Send offload. Off = more CPU use' }
+        '^\*Rsc' { return 'Receive merging. Off = lower delay, more CPU use' }
+        '^\*(NumRss|RSS|MaxRss|RssBase)' { return 'Spreads receive work over CPU cores' }
+        'Checksum' { return 'Checksum offload. Off = more CPU use' }
+        '^\*FlowControl' { return 'Pause frames. Depends on the switch or router' }
+        'Buffers' { return 'Bigger = fewer drops, more memory' }
+        '^\*Jumbo' { return 'Needs the whole local network to match' }
+        'Wake|PME' { return 'Wakes the PC from the network' }
+        '^\*SpeedDuplex' { return 'A wrong value can drop the link' }
+        'Roam|Preferred|Wireless|Channel|Transmit|MIMO' { return 'Wi-Fi radio behavior' }
+        default { return 'Driver-specific' }
+    }
+}
+function Show-AdapterProps {
+    $a = Get-Selection 'curadapter' '1'
+    if (-not $a) { Finish 50 'Choose an adapter first'; return }
+    $rows = @(Get-AdapterProps $a | Sort-Object name)
+    Save-Selection 'netprop' $rows
+    Say ($cA + $a.name + $cU + ' ' + $cG + $a.desc + $cU)
+    Note 'Only what this driver offers is listed. Names and values come from the driver.'
+    Say
+    if (-not $rows.Count) { Note 'This driver offers no advanced property.'; $script:RC = 12; return }
+    $i = 0
+    foreach ($p in $rows) { $i++; Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $p.name 30) + (Cut $(if ($p.show) { $p.show } else { $p.value }) 16) + $cG + (Cut (Get-NetTopic $p.key) 50) + $cU) }
+    $script:RC = 0
+}
+function Show-PropValues([string]$Index) {
+    $p = Get-Selection 'netprop' $Index
+    if (-not $p) { Finish 50 'Choose a number from the list'; return }
+    Save-Selection 'curprop' @($p)
+    Say ($cA + $p.name + $cU + '  (' + $p.key + ')')
+    Note (Get-NetTopic $p.key)
+    Say ('Current: ' + $(if ($p.show) { $p.show } else { $p.value }) + '   Driver default: ' + $(if ($p.def) { $p.def } else { 'not published' }))
+    Say
+    $v = @($p.valid | Where-Object { $_ -ne '' })
+    if ($v.Count) { for ($i = 0; $i -lt $v.Count; $i++) { Say ($cA + (Cut ('[' + ($i + 1) + ']') 5) + $cU + $(if ($i -lt @($p.texts).Count) { @($p.texts)[$i] } else { $v[$i] })) } }
+    elseif ($p.min -ne '' -and $p.max -ne '') { Say ('Type a number from ' + $p.min + ' to ' + $p.max + $(if ($p.step) { ', in steps of ' + $p.step } else { '' })) }
+    else { Deny 12 'The driver does not publish the valid values, so Dex will not guess'; return }
+    $script:RC = 0
+}
+function New-NetItem($A, $P, [string]$Value) {
+    $path = $NetClass + '\' + $A.sub
+    $cur = Read-Item ([pscustomobject]@{ t = 'reg'; p = $path; n = $P.key })
+    $it = Reg $path $P.key $(if ($cur.s -eq 'present') { [string]$cur.k } else { 'String' }) $Value $P.name
+    $it | Add-Member -NotePropertyName post -NotePropertyValue ('adapter:' + $A.guid) -Force
+    return $it
+}
+function Test-PropValue($P, [string]$Value) {
+    $v = @($P.valid | Where-Object { $_ -ne '' })
+    if ($v.Count) { return ($v -contains $Value) }
+    if ($Value -notmatch '^\d{1,9}$' -or $P.min -notmatch '^\d+$' -or $P.max -notmatch '^\d+$') { return $false }
+    $n = [long]$Value
+    if ($n -lt [long]$P.min -or $n -gt [long]$P.max) { return $false }
+    if ($P.step -match '^\d+$' -and [long]$P.step -gt 1) { return ((($n - [long]$P.min) % [long]$P.step) -eq 0) }
+    return $true
+}
+$NetSide = 'The connection drops for a few seconds while the adapter restarts.'
+function New-NetPlan([string]$Choice) {
+    $a = Get-Selection 'curadapter' '1'; $p = Get-Selection 'curprop' '1'
+    if (-not $a -or -not $p) { Deny 50 'Choose an adapter and a property first'; return }
+    $v = @($p.valid | Where-Object { $_ -ne '' })
+    $val = $Choice
+    if ($v.Count) {
+        if ($Choice -notmatch '^\d{1,3}$' -or [int]$Choice -lt 1 -or [int]$Choice -gt $v.Count) { Deny 50 'Choose a number from the list'; return }
+        $val = $v[[int]$Choice - 1]
+    }
+    if (-not (Test-PropValue $p $val)) { Deny 50 'The driver does not accept that value'; return }
+    $risk = if ($p.key -match 'SpeedDuplex|Jumbo') { 'HIGH' } else { 'MOD' }
+    Show-Plan (New-Plan 'NETWORK' ($a.name + ': ' + $p.name) $risk $false @(New-NetItem $a $p $val) (Get-NetTopic $p.key) ($NetSide + ' The wrong value can lower throughput or stability.') ('Offered by the driver of ' + $a.desc))
+}
+# Only NDIS standardized keywords are used in presets: their values mean the same
+# in every driver. Vendor keywords can still be changed one by one in the list.
+$NetPresets = @{
+    latency = @{ '*InterruptModeration' = '0'; '*EEE' = '0'; '*RscIPv4' = '0'; '*RscIPv6' = '0'; '*RSS' = '1' }
+    throughput = @{ '*InterruptModeration' = '1'; '*RSS' = '1'; '*RscIPv4' = '1'; '*RscIPv6' = '1'; '*LsoV2IPv4' = '1'; '*LsoV2IPv6' = '1'; '*TCPChecksumOffloadIPv4' = '3'; '*TCPChecksumOffloadIPv6' = '3'; '*UDPChecksumOffloadIPv4' = '3'; '*UDPChecksumOffloadIPv6' = '3'; '*IPChecksumOffloadIPv4' = '3' }
+}
+$NetPresetText = @{
+    latency = @('lower latency', 'Lower delay for small packets on a wired link.', 'More CPU use per packet and lower peak throughput. On a slow CPU it can be worse.')
+    throughput = @('higher throughput', 'Less CPU use and higher peak speed for downloads and file copies.', 'Small packets can wait slightly longer.')
+    defaults = @('driver defaults', 'Returns to what the driver maker tested.', 'Removes your own adapter tuning.')
+}
+function New-NetPreset([string]$Name) {
+    $a = Get-Selection 'curadapter' '1'
+    if (-not $a) { Deny 50 'Choose an adapter first'; return }
+    if (-not $NetPresetText.ContainsKey($Name)) { Deny 50 'Unknown preset'; return }
+    if ($Name -eq 'latency' -and $a.wifi) { Deny 12 'Wi-Fi delay comes mostly from the radio; change single properties instead'; return }
+    $props = @(Get-AdapterProps $a); $items = @(); $skip = @()
+    if ($Name -eq 'defaults') { foreach ($p in $props) { if ($p.def -ne '' -and (Test-PropValue $p $p.def)) { $items += New-NetItem $a $p $p.def } } }
+    else {
+        foreach ($k in $NetPresets[$Name].Keys) {
+            $p = $props | Where-Object { $_.key -eq $k } | Select-Object -First 1
+            if ($p -and (Test-PropValue $p $NetPresets[$Name][$k])) { $items += New-NetItem $a $p $NetPresets[$Name][$k] } else { $skip += $k.TrimStart('*') }
+        }
+    }
+    if (-not $items.Count) { Deny 12 'This driver offers none of the needed properties'; return }
+    $items = @($items | Sort-Object label)
+    $t = $NetPresetText[$Name]
+    Show-Plan (New-Plan 'NETWORK' ($a.name + ': ' + $t[0]) $(if ($Name -eq 'latency') { 'MOD' } else { 'LOW' }) ($Name -eq 'latency') $items $t[1] ($t[2] + ' ' + $NetSide) $(if ($skip.Count) { 'Not offered by this driver, skipped: ' + (($skip | Sort-Object) -join ', ') } else { 'Every value is offered by this driver' }))
+}
+function New-NetPowerPlan([string]$Mode) {
+    $a = Get-Selection 'curadapter' '1'
+    if (-not $a) { Deny 50 'Choose an adapter first'; return }
+    $path = $NetClass + '\' + $a.sub; $l = 'Windows may power it off (24 = no)'
+    $it = if ($Mode -eq 'off') { Reg $path 'PnPCapabilities' 'DWord' '24' $l } else { RegDel $path 'PnPCapabilities' $l }
+    Show-Plan (New-Plan 'NETWORK' ($a.name + $(if ($Mode -eq 'off') { ': never powered off to save energy' } else { ': Windows default power saving' })) 'LOW' $false @(With-Reboot $it) 'Avoids drops after sleep or idle.' 'More battery use on laptops, and Wake on LAN from this adapter is turned off as well.')
+}
+
+# ---- interrupt and scheduling lab -------------------------------------------------
+$CpuSource = @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class DexCpu {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetLogicalProcessorInformationEx(int r, IntPtr b, ref int l);
+    public static List<string> Cores() {
+        int len = 0; GetLogicalProcessorInformationEx(0, IntPtr.Zero, ref len);
+        IntPtr p = Marshal.AllocHGlobal(len); var o = new List<string>();
+        try {
+            if (!GetLogicalProcessorInformationEx(0, p, ref len)) throw new Exception("topology query failed");
+            int i = 0;
+            while (i < len) {
+                int size = Marshal.ReadInt32(p, i + 4);
+                o.Add(Marshal.ReadByte(p, i + 9) + "|" + unchecked((ulong)Marshal.ReadInt64(p, i + 32)) + "|" + Marshal.ReadInt16(p, i + 40));
+                i += size;
+            }
+        } finally { Marshal.FreeHGlobal(p); }
+        return o;
+    }
+}
+'@
+function Get-CpuCores {
+    $raw = @(Get-Inventory 'cores' { Add-Type -TypeDefinition $CpuSource -ErrorAction Stop; [DexCpu]::Cores() })
+    $n = 0
+    foreach ($r in $raw) {
+        $x = ([string]$r) -split '\|'; $mask = [uint64]$x[1]; $lp = @()
+        for ($b = 0; $b -lt 64; $b++) { if (($mask -shr $b) -band [uint64]1) { $lp += $b } }
+        [pscustomobject]@{ core = $n; cls = [int]$x[0]; lps = $lp; group = [int]$x[2] }
+        $n++
+    }
+}
+function Show-Topology {
+    $c = @(Get-CpuCores)
+    $smt = @($c | Where-Object { @($_.lps).Count -gt 1 }).Count; $cls = @($c | ForEach-Object { $_.cls } | Sort-Object -Unique)
+    Say ('CPU: ' + $c.Count + ' cores, ' + (@($c | ForEach-Object { $_.lps }).Count) + ' threads, SMT ' + $(if ($smt) { 'on' } else { 'off' }) + ', ' + $(if ($cls.Count -gt 1) { 'hybrid (P and E cores)' } else { 'all cores equal' }))
+    if ($cls.Count -gt 1) { foreach ($k in $cls) { Note ((' class ' + $k + $(if ($k -eq $cls[-1]) { ' (fastest)' } else { ' (efficient)' }) + ': cores ') + (@($c | Where-Object { $_.cls -eq $k } | ForEach-Object { $_.core }) -join ', ')) } }
+    if (@($c | ForEach-Object { $_.group } | Sort-Object -Unique).Count -gt 1) { Note ' More than one processor group: choosing a core is not available.' }
+}
+function Get-IrqRows {
+    return @(Get-Inventory 'irq' {
+        $kS = '{3AB22E31-8264-4b4e-9AF5-A8D2D8E33E62} 14'; $kM = '{3AB22E31-8264-4b4e-9AF5-A8D2D8E33E62} 15'
+        foreach ($d in (Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { $_.InstanceId -like 'PCI\VEN_*' })) {
+            if ($d.Class -notin 'Display', 'Net', 'USB', 'MEDIA', 'HDC', 'SCSIAdapter' -and -not ($d.Class -eq 'System' -and $d.Service -eq 'HDAudBus')) { continue }
+            $isup = 0; $max = 0
+            foreach ($q in (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName $kS, $kM -ErrorAction SilentlyContinue)) { if ($q.KeyName -match ' 14$|InterruptSupport$') { $isup = [int]$q.Data } elseif ($q.KeyName -match ' 15$|InterruptMessageMaximum$') { $max = [int]$q.Data } }
+            [pscustomobject]@{ id = [string]$d.InstanceId; name = [string]$d.FriendlyName; cls = $(if ($d.Class -eq 'System') { 'MEDIA' } else { [string]$d.Class }); sup = $isup; max = $max }
+        }
+    })
+}
+function Get-IrqBase($D) { return ('HKLM\SYSTEM\CurrentControlSet\Enum\' + $D.id + '\Device Parameters\Interrupt Management') }
+function Get-IrqState($D) {
+    $b = Get-IrqBase $D; $o = @{}
+    foreach ($x in @(@('msi', 'MessageSignaledInterruptProperties', 'MSISupported'), @('limit', 'MessageSignaledInterruptProperties', 'MessageNumberLimit'), @('policy', 'Affinity Policy', 'DevicePolicy'), @('prio', 'Affinity Policy', 'DevicePriority'), @('mask', 'Affinity Policy', 'AssignmentSetOverride'))) {
+        $s = Read-Item ([pscustomobject]@{ t = 'reg'; p = ($b + '\' + $x[1]); n = $x[2] })
+        $o[$x[0]] = if ($s.s -eq 'present') { [string]$s.d } elseif ($s.s -eq 'failed') { '?' } else { '' }
+    }
+    return $o
+}
+function Test-StorageDev($D) { return ($D.cls -in 'HDC', 'SCSIAdapter') }
+function Show-IrqDevices {
+    Show-Topology
+    Say
+    $rows = @(Get-IrqRows | Sort-Object cls, name)
+    Save-Selection 'irq' $rows
+    if (-not $rows.Count) { Note 'No PCI device of these types was found.'; $script:RC = 12; return }
+    Note '#    DEVICE                              TYPE         MSI      POLICY     PRIORITY'
+    $i = 0
+    foreach ($d in $rows) {
+        $i++; $s = Get-IrqState $d
+        $pol = if ($s.policy -in '', '0') { 'default' } elseif ($s.policy -eq '3') { 'one close' } elseif ($s.policy -eq '4') { 'chosen' } elseif ($s.policy -eq '5') { 'spread' } else { 'policy ' + $s.policy }
+        $pri = if ($s.prio -eq '3') { 'high' } elseif ($s.prio -eq '2') { 'normal' } elseif ($s.prio -eq '1') { 'low' } else { 'default' }
+        $msi = if ($s.msi -eq '1') { 'on' } elseif ($s.msi -eq '0') { 'off' } elseif ($d.sup -band 6) { 'not set' } else { 'no' }
+        Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $d.name 36) + (Cut $(if (Test-StorageDev $d) { 'Storage' } else { $d.cls }) 13) + (Cut $msi 9) + (Cut $pol 11) + $pri)
+    }
+    $script:RC = 0
+}
+function Show-IrqDetail([string]$Index) {
+    $d = Get-Selection 'irq' $Index
+    if (-not $d) { Finish 50 'Choose a number from the list'; return }
+    $s = Get-IrqState $d; $sup = @()
+    if ($d.sup -band 1) { $sup += 'line interrupts' }
+    if ($d.sup -band 2) { $sup += 'MSI' }
+    if ($d.sup -band 4) { $sup += 'MSI-X' }
+    Say ($cA + $d.name + $cU)
+    Note $d.id
+    SayWrap 'Supports' $(if ($sup.Count) { $sup -join ', ' } else { 'not reported by the device' })
+    SayWrap 'Messages' ('up to ' + $d.max)
+    $f = { param($v) if ($v) { $v } else { 'not set' } }
+    SayWrap 'Now' ('MSI=' + (& $f $s.msi) + ', policy=' + (& $f $s.policy) + ', priority=' + (& $f $s.prio) + ', mask=' + (& $f $s.mask))
+    if (Test-StorageDev $d) { Say; Say ($cWn + 'Storage controllers are read-only here: a wrong value can stop Windows from starting.' + $cU); $script:RC = 12; return }
+    $script:RC = 0
+}
+function New-IrqPlan([string]$Index, [string]$Action, [string]$Core) {
+    $d = Get-Selection 'irq' $Index
+    if (-not $d) { Deny 50 'Choose a number from the list'; return }
+    if (Test-StorageDev $d) { Deny 12 'Storage controllers are read-only here'; return }
+    $b = Get-IrqBase $d
+    $m = $b + '\MessageSignaledInterruptProperties'; $a = $b + '\Affinity Policy'; $s = Get-IrqState $d
+    $side = 'The device can stop working until the change is undone, in Safe Mode if needed.'
+    switch ($Action) {
+        'msi-on' {
+            if (-not ($d.sup -band 6)) { Deny 12 'This device does not support message interrupts'; return }
+            $items = @(Reg $m 'MSISupported' 'DWord' '1'); $title = 'MSI on'; $ben = 'Avoids shared line interrupts. Most current drivers already turn it on.'
+        }
+        'msi-off' {
+            if (-not ($d.sup -band 1)) { Deny 12 'This device has no line interrupt to fall back to'; return }
+            $items = @(Reg $m 'MSISupported' 'DWord' '0'); $title = 'MSI off'; $ben = 'Only for a driver that misbehaves with MSI.'
+        }
+        'prio-high' {
+            $items = @(Reg $a 'DevicePriority' 'DWord' '3'); $title = 'high interrupt priority'; $ben = 'This device is served before others of normal priority.'
+            $side = 'Other devices can wait longer, which may cause audio or input glitches.'
+        }
+        'aff-spread' {
+            if ($d.max -lt 2 -or $s.msi -ne '1') { Deny 12 'Spreading needs MSI on and a device with more than one message'; return }
+            $items = @((Reg $a 'DevicePolicy' 'DWord' '5'), (RegDel $a 'AssignmentSetOverride')); $title = 'spread interrupts over cores'; $ben = 'Avoids one busy core for devices with several queues.'
+        }
+        'aff-core' {
+            $c = @(Get-CpuCores)
+            if (@($c | ForEach-Object { $_.group } | Sort-Object -Unique).Count -gt 1) { Deny 12 'Not available with more than one processor group'; return }
+            if ($Core -notmatch '^\d{1,2}$' -or [int]$Core -ge $c.Count) { Deny 50 ('Choose a core from 0 to ' + ($c.Count - 1)); return }
+            $sel = $c[[int]$Core]; $mask = [uint64]1 -shl [int]@($sel.lps)[0]
+            $items = @((Reg $a 'DevicePolicy' 'DWord' '4'), (Reg $a 'AssignmentSetOverride' 'Binary' ([BitConverter]::ToString([BitConverter]::GetBytes($mask)).Replace('-', ''))))
+            $fast = @($c | ForEach-Object { $_.cls } | Sort-Object)[-1]
+            $title = 'interrupts on core ' + $Core; $ben = 'Keeps the work of this device away from the other cores.'
+            $side = 'All its interrupts wait for that one core. A bad choice lowers performance.' + $(if ($sel.cls -ne $fast) { ' That is an efficient core, slower at this work.' }) + $(if ([int]$Core -eq 0) { ' Core 0 already handles most Windows interrupts.' }) + ' ' + $side
+        }
+        'default' {
+            $items = @((RegDel $a 'DevicePolicy'), (RegDel $a 'DevicePriority'), (RegDel $a 'AssignmentSetOverride')); $title = 'Windows default routing'
+            $ben = 'Lets Windows and the driver decide. MSI is not changed.'; $side = 'Also removes values that the driver itself may have set.'
+        }
+        default { Deny 50 'Unknown action'; return }
+    }
+    $items = @($items | ForEach-Object { With-Reboot $_ })
+    Show-Plan (New-Plan 'IRQ' ($d.name + ': ' + $title) $(if ($Action -eq 'default') { 'MOD' } else { 'HIGH' }) ($Action -ne 'default') $items $ben $side 'Based on what the device reports and on this CPU; some drivers ignore it' 'Dex puts back the exact values. If Windows does not start, use Safe Mode')
+}
+
+# ---- gpu and display --------------------------------------------------------------
+$GpuClass = 'HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+$MediaClass = 'HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}'
+$DwmKey = 'HKLM\SOFTWARE\Microsoft\Windows\Dwm'
+$DxPref = 'HKCU\Software\Microsoft\DirectX\UserGpuPreferences'
+# Windows keeps the keys of removed drivers, so only those of present devices count.
+function Get-ClassSubs([string]$Class) {
+    $guid = $Class.Substring($Class.LastIndexOf('\') + 1); $live = @{}
+    foreach ($d in (Get-PnpDevice -PresentOnly -Class $(if ($guid -like '{4d36e968*') { 'Display' } else { 'MEDIA' }) -ErrorAction SilentlyContinue)) {
+        $r = Read-Item ([pscustomobject]@{ t = 'reg'; p = ('HKLM\SYSTEM\CurrentControlSet\Enum\' + $d.InstanceId); n = 'Driver' })
+        if ($r.s -eq 'present') { $live[([string]$r.d).Split('\')[-1]] = 1 }
+    }
+    $k = (Open-RegRoot 'HKLM').OpenSubKey($Class.Substring(5), $false)
+    if (-not $k) { return }
+    foreach ($n in $k.GetSubKeyNames()) {
+        if (-not $live[$n]) { continue }
+        try { $s = $k.OpenSubKey($n, $false) } catch { continue }
+        if (-not $s) { continue }
+        [pscustomobject]@{ sub = $n; name = [string]$s.GetValue('DriverDesc'); maker = [string]$s.GetValue('ProviderName'); version = [string]$s.GetValue('DriverVersion'); date = [string]$s.GetValue('DriverDate'); match = [string]$s.GetValue('MatchingDeviceId') }
+        $s.Close()
+    }
+}
+function Get-GpuRows {
+    $rows = @(Get-Inventory 'gpus' { Get-ClassSubs $GpuClass })
+    foreach ($r in $rows) {
+        $v = if ($r.match -match '(?i)ven_10de') { 'NVIDIA' } elseif ($r.match -match '(?i)ven_1002') { 'AMD' } elseif ($r.match -match '(?i)ven_8086') { 'Intel' } else { '' }
+        if ($v) { [pscustomobject]@{ sub = $r.sub; name = $r.name; version = $r.version; date = $r.date; vendor = $v } }
+    }
+}
+function Read-Value([string]$Path, [string]$Name) { $s = Read-Item ([pscustomobject]@{ t = 'reg'; p = $Path; n = $Name }); if ($s.s -eq 'present') { return [string]$s.d }; return '' }
+# Several DirectX settings share one "name=value;" string: change one, keep the rest.
+function Set-Token([string]$Text, [string]$Key, [string]$Value) {
+    $out = @($Text -split ';' | Where-Object { $_.Trim() -and $_ -notmatch ('^\s*' + [regex]::Escape($Key) + '=') })
+    if ($Value -ne '') { $out += ($Key + '=' + $Value) }
+    if (-not $out.Count) { return '' }
+    return (($out -join ';') + ';')
+}
+function New-TokenItem([string]$Name, [string]$Key, [string]$Value, [string]$Label) {
+    $t = Set-Token (Read-Value $DxPref $Name) $Key $Value
+    if ($t) { return (Reg $DxPref $Name 'String' $t $Label) }
+    return (RegDel $DxPref $Name $Label)
+}
+function Show-GpuStatus {
+    $g = @(Get-GpuRows)
+    if (-not $g.Count) { Note 'No AMD, NVIDIA or Intel GPU driver was found.' }
+    foreach ($x in $g) { Say ($cA + (Cut $x.vendor 8) + $cU + (Cut $x.name 40) + 'driver ' + $x.version + '  ' + $x.date) }
+    Say
+    $h = Read-Value $GfxKey 'HwSchMode'
+    Say ('GPU scheduling (HAGS)      ' + $(if ($h -eq '2') { 'on' } elseif ($h -eq '1') { 'off' } else { 'Windows default' }))
+    $gm = Read-Value 'HKCU\Software\Microsoft\GameBar' 'AutoGameModeEnabled'
+    Say ('Game Mode                  ' + $(if ($gm -eq '0') { 'off' } else { 'on' }))
+    $w = Read-Value $DxPref 'DirectXUserGlobalSettings'
+    Say ('Windowed game optimization ' + $(if ($w -match 'SwapEffectUpgradeEnable=1') { 'on' } elseif ($w -match 'SwapEffectUpgradeEnable=0') { 'off' } else { 'Windows default' }))
+    Say ('Multiplane overlay (MPO)   ' + $(if ((Read-Value $DwmKey 'OverlayTestMode') -eq '5') { 'disabled by OverlayTestMode' } else { 'Windows default' }))
+    Say ('Fullscreen optimizations   ' + $(if ((Read-Value 'HKCU\System\GameConfigStore' 'GameDVR_DXGIHonorFSEWindowsCompatible') -eq '1') { 'games can use real exclusive fullscreen' } else { 'Windows default' }))
+    $script:RC = 0
+}
+$NvMax = 'RMPowerFeature=0 RMElcg=0 RMElpg=0 RMBlcg=0 RMFspg=0 RMSlcg=0 RmFlcg=0 RMClkSlowDown=0 RMDisableGpuASPMFlags=1 RMEnableASPMAtLoad=0 RMLpwrArch=0 RMLpwrBlcg=0 RMLpwrBlcg1=0 RMLpwrSlcg=0 RMLpwrSlcg1=0 RMLpwrSlcg2=0 RMEnableASPMDT=0 RMLpwrGrIdleThresholdUs=0 RMLpwrGrRgIdleThresholdUs=0 RMLpwrMsIdleThresholdUs=0 RMLpwrEiIdleThresholdUs=0 RMEnableHybridP=0 RMDidleFeatureGC5=0 RMGCOffFeature=0 RmDispLowPowerFeatures=0 DisableDynamicPstate=1 EnableMClkSlowdown=0 RmClkPowerOffDramPllWhenUnused=0 EnableDisplayPowerGating=0 NvDispLpwrPolicy=0 VideoPowerControl=0'
+# Written by older Dex versions and no longer applied: they switch off a watchdog
+# or the memory protection of the GPU, force a laptop display mux, or do nothing.
+$NvDropped = 'RMWatchDogTimeOut ForceMuxOnDgpu MuxSwitchPowerPolicy DDIBacklightControl DxgkGpuVaIommuRequired RMFailOnC2CAbsence UseGpuTimer HWSuspendContextCompleteTimeout RMEnableOverclockingAllPstates EnablePerformanceMode PowerSavingTweaks EnableDriverControlledPMM EnablePowerStateHandShake F1TransitionLatency F1ResidencyRequirement VideoPpeControl VideoPpeModel NvEncLLEnable'
+function Test-Portable {
+    if ($script:Mock) { return ([string]$script:Mock.inv['portable'] -eq '1') }
+    try { return (@((Get-CimInstance Win32_SystemEnclosure -ErrorAction Stop).ChassisTypes | Where-Object { $_ -in 8, 9, 10, 11, 14, 30, 31, 32 }).Count -gt 0) } catch { return $false }
+}
+function New-GpuPlan([string]$What) {
+    $g = @(Get-GpuRows)
+    switch ($What) {
+        'hags-on' { if ([string]$env:DEX_CAP_HAGS -ne '1') { Deny 12 'This Windows build does not support it'; return }; Show-Plan (New-Plan 'GPU' 'GPU scheduling (HAGS) on' 'MOD' $true (Get-CodeItems 'HAGS_ON') 'Moves frame scheduling to the GPU. Needed by DLSS Frame Generation; otherwise the result varies by game.' 'More video memory use. Some games or capture tools stutter with it.' 'Also needs a GPU and driver that support it') }
+        'hags-off' { if ([string]$env:DEX_CAP_HAGS -ne '1') { Deny 12 'This Windows build does not support it'; return }; Show-Plan (New-Plan 'GPU' 'GPU scheduling (HAGS) off' 'MOD' $true (Get-CodeItems 'HAGS_OFF') 'Can fix stutter or capture problems in some games.' 'DLSS Frame Generation stops being available.') }
+        'gamemode-on' { Show-Plan (New-Plan 'GPU' 'Game Mode on' 'LOW' $false @((Reg 'HKCU\Software\Microsoft\GameBar' 'AllowAutoGameMode' 'DWord' '1'), (Reg 'HKCU\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 'DWord' '1')) 'Windows gives the running game priority and holds back updates.' 'Background work such as encoding can get less CPU.') }
+        'gamemode-off' { Show-Plan (New-Plan 'GPU' 'Game Mode off' 'LOW' $false @(Reg 'HKCU\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 'DWord' '0') 'Can help when streaming or encoding next to the game.' 'Updates and notifications are no longer held back while playing.') }
+        'windowed-on' { if ($Build -lt 22000) { Deny 12 'This option exists only in Windows 11'; return }; Show-Plan (New-Plan 'GPU' 'Windowed game optimization on' 'LOW' $true @(New-TokenItem 'DirectXUserGlobalSettings' 'SwapEffectUpgradeEnable' '1' 'Windowed optimization') 'DirectX 10 and 11 games in a window use the modern flip model, with less display delay.' 'A few older games flicker or fail to start in a window.') }
+        'windowed-off' { if ($Build -lt 22000) { Deny 12 'This option exists only in Windows 11'; return }; Show-Plan (New-Plan 'GPU' 'Windowed game optimization off' 'LOW' $false @(New-TokenItem 'DirectXUserGlobalSettings' 'SwapEffectUpgradeEnable' '0' 'Windowed optimization') 'For older games that misbehave in a window.' 'Higher display delay in DirectX 10 and 11 windowed games.') }
+        'mpo-off' { Show-Plan (New-Plan 'GPU' 'Multiplane overlay (MPO) off' 'MOD' $true @(With-Reboot (Reg $DwmKey 'OverlayTestMode' 'DWord' '5')) 'Known workaround for flicker, black flashes or stutter with several monitors, video playback or G-SYNC and FreeSync.' 'Windowed games and video can lose the direct path to the screen, with more delay and power use. This is not an FPS tweak.' $(if ($Build -ge 26100) { 'Undocumented switch. Windows 11 24H2 and later can ignore it' } else { 'Undocumented switch, honored by this Windows build in common reports' }) 'Dex puts back the exact previous value, or removes it if there was none') }
+        'mpo-default' { Show-Plan (New-Plan 'GPU' 'Multiplane overlay (MPO) Windows default' 'LOW' $false @(With-Reboot (RegDel $DwmKey 'OverlayTestMode')) 'Lets Windows and the driver use overlays again.' 'Flicker that the switch was hiding can come back.') }
+        'fso-off' { Show-Plan (New-Plan 'GPU' 'Allow real exclusive fullscreen' 'MOD' $true @((Reg 'HKCU\System\GameConfigStore' 'GameDVR_DXGIHonorFSEWindowsCompatible' 'DWord' '1'), (Reg 'HKCU\System\GameConfigStore' 'GameDVR_FSEBehaviorMode' 'DWord' '2')) 'Some DirectX 9 to 11 games get steadier frames. DirectX 12 games are not affected.' 'Slower Alt+Tab, no overlays on top of those games, and no benefit in most current games.') }
+        'fso-default' { Show-Plan (New-Plan 'GPU' 'Fullscreen optimizations Windows default' 'LOW' $false @((RegDel 'HKCU\System\GameConfigStore' 'GameDVR_DXGIHonorFSEWindowsCompatible'), (RegDel 'HKCU\System\GameConfigStore' 'GameDVR_FSEBehaviorMode')) 'Fast Alt+Tab and overlays.' 'None expected.') }
+        'amd-ulps' {
+            $items = @()
+            foreach ($x in @($g | Where-Object { $_.vendor -eq 'AMD' })) { if ((Read-Value ($GpuClass + '\' + $x.sub) 'EnableUlps') -ne '') { $items += With-Reboot (Reg ($GpuClass + '\' + $x.sub) 'EnableUlps' 'DWord' '0' ('ULPS on ' + $x.name)) } }
+            if (-not $items.Count) { Deny 12 'No AMD driver with this setting was found'; return }
+            Show-Plan (New-Plan 'GPU' 'AMD ultra low power state off' 'MOD' $true $items 'Can fix black screens or wake problems of a second AMD GPU.' 'Higher idle power use. No effect on FPS is expected with one GPU.' 'The installed AMD driver has this value')
+        }
+        'nv-max' {
+            $items = @()
+            foreach ($x in @($g | Where-Object { $_.vendor -eq 'NVIDIA' })) { foreach ($p in ($NvMax -split ' ')) { $kv = $p -split '='; $items += With-Reboot (Reg ($GpuClass + '\' + $x.sub) $kv[0] 'DWord' $kv[1]) } }
+            if (-not $items.Count) { Deny 12 'No NVIDIA driver was found'; return }
+            if (Test-Portable) { Deny 12 'Not offered on laptops: it can overheat the GPU'; return }
+            Show-Plan (New-Plan 'GPU' 'NVIDIA power management off' 'CRIT' $true $items 'Keeps the clocks from dropping, which some people use for steadier frametimes. In most games the Windows and NVIDIA defaults are as fast.' 'Much higher idle power and temperature, louder fans, possible driver crashes.' 'Undocumented driver values: many are ignored by current drivers' 'Dex puts back the exact values. If there is no picture, use Safe Mode')
+        }
+        'nv-clean' {
+            $items = @()
+            foreach ($x in @($g | Where-Object { $_.vendor -eq 'NVIDIA' })) { foreach ($n in (@($NvMax -split ' ' | ForEach-Object { ($_ -split '=')[0] }) + @($NvDropped -split ' '))) { if ((Read-Value ($GpuClass + '\' + $x.sub) $n) -ne '') { $items += With-Reboot (RegDel ($GpuClass + '\' + $x.sub) $n) } } }
+            if (-not $items.Count) { Finish 11 'No experimental NVIDIA value is set'; return }
+            Show-Plan (New-Plan 'GPU' 'Remove experimental NVIDIA values' 'LOW' $false $items 'Returns the driver to its own power management.' 'None expected.')
+        }
+        default { Deny 50 'Unknown action' }
+    }
+}
+
+# ---- usb power ------------------------------------------------------------------------
+$UsbValues = 'EnhancedPowerManagementEnabled', 'AllowIdleIrpInD3', 'EnableSelectiveSuspend', 'DeviceSelectiveSuspended', 'SelectiveSuspendEnabled', 'SelectiveSuspendOn'
+function Get-UsbRows {
+    return @(Get-Inventory 'usb' {
+        Get-PnpDevice -PresentOnly -Class HIDClass, MEDIA, Camera, Image -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'USB\*' } | ForEach-Object { [pscustomobject]@{ id = [string]$_.InstanceId; name = [string]$_.FriendlyName } }
+    })
+}
+function New-UsbPlan {
+    $items = @()
+    foreach ($u in (Get-UsbRows)) {
+        $p = 'HKLM\SYSTEM\CurrentControlSet\Enum\' + $u.id + '\Device Parameters'
+        foreach ($v in $UsbValues) {
+            # Drivers store these as DWord or Binary: the kind of value is kept.
+            $s = Read-Item ([pscustomobject]@{ t = 'reg'; p = $p; n = $v })
+            if ($s.s -ne 'present' -or $s.k -notin 'DWord', 'Binary' -or [string]$s.d -match '^0*$') { continue }
+            $items += With-Reboot (Reg $p $v $s.k $(if ($s.k -eq 'DWord') { '0' } else { '0' * ([string]$s.d).Length }) ((Cut $u.name 14).Trim() + ' ' + $v))
+        }
+    }
+    $plan = if ($script:Mock) { 'plan' } else { (Read-PowerItem).d }
+    $it = [pscustomobject]@{ t = 'pcfg'; p = ($plan + '/2a737441-1930-4402-8d77-b2bebba308a3/48e6b7a6-50f5-4782-a5d4-53bb8f07e226'); n = 'ac'; want = (New-State 'present' 'Index' '0'); label = 'USB selective suspend, plugged in' }
+    if ((Read-Item $it).s -eq 'present') { $items += $it }
+    if (-not $items.Count) { Finish 11 'USB devices in use do not suspend'; return }
+    Show-Plan (New-Plan 'USB' 'USB input and audio devices never suspend' 'MOD' $false $items 'Avoids a wake delay or dropouts of mice, keyboards and USB audio after idle.' 'A little more power use. On battery the Windows setting is kept.' 'Only values these devices already have are changed')
+}
+
+# ---- audio -------------------------------------------------------------------------------
+$FxOff = '{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5'
+$MmKey = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\'
+$AudioSvc = '(?i)realtek|nahimic|a-volute|waves|maxx|dolby|dts|sonic|creative|conexant|synaptics|steelseries|voicemeeter|audio'
+function Get-AudioDevices { return @(Get-Inventory 'audiodev' { Get-ClassSubs $MediaClass | Where-Object { $_.name -and $_.match } }) }
+function Get-AudioEndpoints {
+    return @(Get-Inventory 'endpoints' {
+        foreach ($flow in 'Render', 'Capture') {
+            $k = (Open-RegRoot 'HKLM').OpenSubKey(($MmKey + $flow).Substring(5), $false)
+            if (-not $k) { continue }
+            foreach ($n in $k.GetSubKeyNames()) {
+                $e = $k.OpenSubKey($n, $false); if (-not $e) { continue }
+                if ([int]$e.GetValue('DeviceState', 0) -eq 1) {
+                    $p = $e.OpenSubKey('Properties', $false); $fx = $e.OpenSubKey('FxProperties', $false)
+                    $a = if ($p) { [string]$p.GetValue('{a45c254e-df1c-4efd-8020-67d146a850e0},2') } else { '' }
+                    $b = if ($p) { [string]$p.GetValue('{b3f8fa53-0004-438e-9003-51a46e139bfc},6') } else { '' }
+                    [pscustomobject]@{ flow = $flow; id = $n; name = $a; dev = $b; fx = [bool]$fx }
+                }
+                $e.Close()
+            }
+        }
+    })
+}
+function Show-AudioStatus {
+    Note 'AUDIO DEVICE                              DRIVER FROM          VERSION'
+    $d = @(Get-AudioDevices)
+    foreach ($x in $d) { Say ((Cut $x.name 42) + (Cut $x.maker 21) + $x.version) }
+    if (-not $d.Count) { Note 'No audio driver was found.' }
+    Say
+    foreach ($n in 'Audiosrv', 'AudioEndpointBuilder') { $s = Read-Item ([pscustomobject]@{ t = 'svc'; p = ''; n = $n }); Say ((Cut ('Windows service ' + $n) 42) + $(if ($s.d -like 'Automatic*') { $cOk + 'ok' } else { $cBad + (Show-State $s) }) + $cU + ' (always protected)') }
+    $real = @($d | Where-Object { $_.name -match '(?i)realtek' -or $_.maker -match '(?i)realtek' })
+    foreach ($x in $real) { SayWrap 'Realtek' ('Driver ' + $x.version + ' from ' + $x.date + '. Updates come from the PC or motherboard maker, or Windows Update. Dex never removes it.') }
+    $script:RC = 0
+}
+function New-AudioPower {
+    $items = @()
+    foreach ($x in (Get-AudioDevices)) {
+        $p = $MediaClass + '\' + $x.sub + '\PowerSettings'
+        foreach ($v in 'ConservationIdleTime', 'PerformanceIdleTime') { if ((Read-Value $p $v) -ne '') { $items += With-Reboot (Reg $p $v 'Binary' '00000000' ((Cut $x.name 14).Trim() + ' ' + $v)) } }
+    }
+    if (-not $items.Count) { Deny 12 'No audio driver here publishes an idle timer'; return }
+    Show-Plan (New-Plan 'AUDIO' 'Audio device never sleeps' 'LOW' $false $items 'Removes pops or a cut first second after silence.' 'A little more power use, mostly noticeable on laptops.' 'Documented driver timers, present in the installed driver')
+}
+function Show-Endpoints {
+    $rows = @(Get-AudioEndpoints)
+    Save-Selection 'endpoint' $rows
+    if (-not $rows.Count) { Note 'No active audio device was found.'; $script:RC = 12; return }
+    Note '#    DEVICE                                        TYPE       EFFECTS'
+    $i = 0
+    foreach ($e in $rows) {
+        $i++
+        $st = if (-not $e.fx) { $cG + 'not offered' } elseif ((Read-Value ($MmKey + $e.flow + '\' + $e.id + '\FxProperties') $FxOff) -eq '1') { $cWn + 'off' } else { $cOk + 'on' }
+        Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut ($e.name + ' - ' + $e.dev) 46) + (Cut $(if ($e.flow -eq 'Render') { 'Output' } else { 'Input' }) 11) + $st + $cU)
+    }
+    $script:RC = 0
+}
+function New-EffectPlan([string]$Index) {
+    $e = Get-Selection 'endpoint' $Index
+    if (-not $e) { Deny 50 'Choose a number from the list'; return }
+    if (-not $e.fx) { Deny 12 'The driver of this device has no effects to control'; return }
+    $p = $MmKey + $e.flow + '\' + $e.id + '\FxProperties'
+    $off = ((Read-Value $p $FxOff) -ne '1')
+    $it = Reg $p $FxOff 'DWord' $(if ($off) { '1' } else { '0' }) 'Driver effects disabled (1 = yes)'
+    Show-Plan (New-Plan 'AUDIO' ($(if ($off) { 'Effects off: ' } else { 'Effects on: ' }) + $e.name) 'MOD' $true @($it) $(if ($off) { 'Removes driver processing, which can add delay.' } else { 'Brings back the driver processing.' }) $(if ($off) { 'Lower volume or thinner sound on laptops, and no virtual surround or noise suppression. Takes effect when the device is opened again.' } else { 'None expected.' }) 'Same switch as "Audio enhancements" in Windows')
+}
+function New-DuckingPlan { Show-Plan (New-Plan 'AUDIO' 'Calls no longer lower other sounds' 'LOW' $false @(Reg 'HKCU\Software\Microsoft\Multimedia\Audio' 'UserDuckingPreference' 'DWord' '3' 'Reduce other sounds in calls') 'The game volume stays the same during a call.' 'Calls can be harder to hear.') }
+function Show-AudioServices {
+    $rows = @(Get-ServiceRows | Where-Object { $_.company -notmatch '(?i)microsoft' -and ($_.name + ' ' + $_.display + ' ' + $_.company) -match $AudioSvc -and -not (Test-SvcLocked $_.name) })
+    Save-Selection 'svc' $rows
+    if (-not $rows.Count) { Note 'No optional audio service of a manufacturer is installed.'; $script:RC = 12; return }
+    $i = 0
+    foreach ($r in $rows) { $i++; Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $r.display 42) + (Cut $r.company 20) + (Cut $r.mode 12) + $r.state) }
+    Note 'Without them, jack detection, equalizers or surround of that brand can stop.'
+    $script:RC = 0
+}
+# Values older Dex versions wrote. Windows does not read them, or they only raise
+# the priority of the audio process without a measurable gain.
+function New-AudioClean {
+    $items = @()
+    foreach ($b in 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio', 'HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Audio') { foreach ($n in 'DisableAudioProcessing', 'DisableAudioEnhancements', 'DisableLFX', 'DisableGFX') { $items += RegDel $b $n } }
+    foreach ($b in 'HKLM\SOFTWARE\Microsoft\Speech_OneCore\AudioProcessing', 'HKLM\SOFTWARE\WOW6432Node\Microsoft\Speech_OneCore\AudioProcessing') { $items += RegDel $b 'EnableEnhancedAudio' }
+    $sp = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\'
+    foreach ($n in 'NoLazyMode', 'AlwaysOn') { $items += With-Reboot (RegDel ($sp + 'Multimedia\SystemProfile') $n) }
+    foreach ($n in 'CpuPriorityClass', 'IoPriority') { $items += RegDel ($sp + 'Image File Execution Options\audiodg.exe\PerfOptions') $n }
+    $items = @($items | Where-Object { (Read-Item $_).s -ne 'absent' })
+    if (-not $items.Count) { Finish 11 'No old audio value is present'; return }
+    Show-Plan (New-Plan 'AUDIO' 'Remove old audio values' 'LOW' $false $items 'Returns audio processing to the Windows defaults.' 'None expected.')
+}
+
+# ---- driver inventory ---------------------------------------------------------------
+$DriverClasses = 'DISPLAY', 'NET', 'MEDIA', 'AUDIOENDPOINT', 'USB', 'BLUETOOTH', 'HDC', 'SCSIADAPTER', 'SYSTEM', 'HIDCLASS', 'MOUSE', 'KEYBOARD', 'FIRMWARE', 'EXTENSION', 'SOFTWARECOMPONENT'
+function Get-DriverRows {
+    return @(Get-Inventory 'drivers' {
+        $err = @{}
+        foreach ($d in (Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue)) { $err[[string]$d.InstanceId] = [int]$d.ConfigManagerErrorCode }
+        Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop | Where-Object { $_.DeviceName -and $err.ContainsKey([string]$_.DeviceID) } | ForEach-Object {
+            [pscustomobject]@{ name = [string]$_.DeviceName; cls = ([string]$_.DeviceClass).ToUpperInvariant(); maker = [string]$_.DriverProviderName; version = [string]$_.DriverVersion; date = $(if ($_.DriverDate) { ([datetime]$_.DriverDate).ToString('yyyy-MM-dd') } else { '' }); signed = [bool]$_.IsSigned; signer = [string]$_.Signer; inf = [string]$_.InfName; id = [string]$_.DeviceID; problem = $err[[string]$_.DeviceID] }
+        }
+    })
+}
+function Get-ProblemDevices {
+    return @(Get-Inventory 'problems' { Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { [int]$_.ConfigManagerErrorCode -notin 0, 22 } | ForEach-Object { [pscustomobject]@{ name = [string]$(if ($_.FriendlyName) { $_.FriendlyName } else { 'Unnamed device' }); id = [string]$_.InstanceId; code = [int]$_.ConfigManagerErrorCode } } })
+}
+$ProblemText = @{ 1 = 'not configured'; 10 = 'could not start'; 18 = 'driver must be reinstalled'; 19 = 'damaged registry entry'; 28 = 'no driver installed'; 31 = 'driver did not load'; 37 = 'driver failed to start'; 39 = 'driver file missing or damaged'; 43 = 'the driver reported a failure'; 45 = 'not connected'; 48 = 'blocked by Windows'; 52 = 'driver is not signed' }
+function Show-DriverSummary {
+    $rows = @(Get-DriverRows)
+    $bad = @(Get-ProblemDevices)
+    Say ('Devices with a driver: ' + $rows.Count)
+    Say ('Third-party drivers:   ' + @($rows | Where-Object { $_.maker -and $_.maker -notmatch '(?i)^Microsoft' }).Count)
+    Say ('Unsigned drivers:      ' + @($rows | Where-Object { -not $_.signed }).Count)
+    Say ('Devices with an error: ' + $(if ($bad.Count) { $cWn } else { $cOk }) + $bad.Count + $cU)
+    foreach ($b in @($bad | Select-Object -First 8)) { Say ($cWn + (Cut $b.name 42) + $cU + 'code ' + $b.code + $(if ($ProblemText[$b.code]) { ', ' + $ProblemText[$b.code] } else { '' })) }
+    foreach ($u in @($rows | Where-Object { -not $_.signed } | Select-Object -First 5)) { Say ($cWn + (Cut $u.name 42) + $cU + 'not signed, ' + $u.inf) }
+    $script:RC = 0
+}
+function Show-DriverList([string]$Mode) {
+    $rows = @(Get-DriverRows)
+    $pick = switch ($Mode) { 'gpu' { @('DISPLAY') } 'net' { @('NET') } 'audio' { @('MEDIA') } 'usb' { @('USB', 'BLUETOOTH', 'HIDCLASS') } 'storage' { @('HDC', 'SCSIADAPTER') } default { @() } }
+    $rows = @(if ($pick.Count) { $rows | Where-Object { $pick -contains $_.cls } } else { $rows | Where-Object { $_.maker -and $_.maker -notmatch '(?i)^Microsoft' } })
+    $rows = @($rows | Sort-Object cls, name)
+    if (-not $rows.Count) { Note 'No driver of this kind was found.'; $script:RC = 12; return }
+    Note 'DEVICE                                  MAKER               VERSION            DATE'
+    foreach ($r in @($rows | Select-Object -First 45)) { Say ((Cut $r.name 40) + (Cut $r.maker 20) + (Cut $r.version 19) + $r.date) }
+    if ($rows.Count -gt 45) { Note ('and ' + ($rows.Count - 45) + ' more in the exported report') }
+    Say
+    Note 'An old date is not a fault: Microsoft dates many class drivers 2006 on purpose.'
+    $script:RC = 0
+}
+# Report cells that start with = + - @ could run as formulas in a spreadsheet.
+function Protect-Csv($Rows) {
+    foreach ($r in $Rows) {
+        $o = [ordered]@{}
+        foreach ($p in $r.PSObject.Properties) { $v = [string]$(if ($p.Value -is [array]) { $p.Value -join ' ' } else { $p.Value }); $o[$p.Name] = if ($v -match '^[=+\-@]' -and $v -notmatch '^-?[\d.,]+$') { "'" + $v } else { $v } }
+        [pscustomobject]$o
+    }
+}
+function Export-Report([string]$Name, $Object, $CsvRows) {
+    $base = Join-Path $ReportDir ($Name + '_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    Write-TextSafe ($base + '.json') (ConvertTo-Json -InputObject $Object -Depth 8)
+    Say ('Report: ' + $base + '.json')
+    if ($CsvRows) { Write-TextSafe ($base + '.csv') ((@(Protect-Csv $CsvRows) | ConvertTo-Csv -NoTypeInformation) -join "`r`n"); Say ('Table:  ' + $base + '.csv') }
+    return $base
+}
+function Export-Drivers {
+    $rows = @(Get-DriverRows | Sort-Object cls, name | Select-Object name, cls, maker, version, date, signed, signer, inf, problem)
+    if (-not $rows.Count) { Finish 12 'No driver was found'; return }
+    $doc = [ordered]@{ tool = 'Dex Tweaks'; kind = 'drivers'; created = (Get-Date -Format s); build = $Build; problems = @(Get-ProblemDevices | Select-Object name, code); drivers = $rows }
+    $null = Export-Report 'drivers' $doc $rows
+    $script:RC = 60
+}
+
+# ---- latency: indirect indicators --------------------------------------------------
+$PerfNote = @(
+    'These are shares of CPU time, not microseconds. They cannot show how long one',
+    'DPC took or which driver caused it. For that, use LatencyMon or Windows',
+    'Performance Recorder with Windows Performance Analyzer (Windows ADK).')
+# CIM class and property names are the same in every Windows language. The raw
+# counters are used because the formatted ones round small DPC shares to zero.
+function Read-PerfRaw {
+    $c = Get-CimInstance Win32_PerfRawData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop
+    $s = Get-CimInstance Win32_PerfRawData_PerfOS_System -ErrorAction Stop
+    $m = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop
+    $d = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction Stop
+    return [pscustomobject]@{ t = [double]$c.Timestamp_Sys100NS; idle = [double]$c.PercentProcessorTime; dpc = [double]$c.PercentDPCTime; isr = [double]$c.PercentInterruptTime; dpcs = [double]$c.DPCsQueuedPersec; ints = [double]$c.InterruptsPersec; st = [double]$s.Timestamp_Sys100NS; ctx = [double]$s.ContextSwitchesPersec; queue = [double]$s.ProcessorQueueLength; freemb = [double]$m.AvailableMBytes; disk = [double]$d.PercentDiskTime }
+}
+function Get-PerfDelta($A, $B) {
+    $t = $B.t - $A.t; $s = $B.st - $A.st
+    if ($t -le 0 -or $s -le 0) { throw 'The clock of the counters went backwards' }
+    $pct = { param($x) [math]::Round([math]::Min(100.0, [math]::Max(0.0, [double](100 * $x / $t))), 3) }
+    return [pscustomobject]@{ cpu = (& $pct ($t - ($B.idle - $A.idle))); dpc = (& $pct ($B.dpc - $A.dpc)); isr = (& $pct ($B.isr - $A.isr)); dpcs = [math]::Round(($B.dpcs - $A.dpcs) * 1e7 / $t); ints = [math]::Round(($B.ints - $A.ints) * 1e7 / $t); ctx = [math]::Round(($B.ctx - $A.ctx) * 1e7 / $s); queue = $B.queue; freemb = $B.freemb; disk = [math]::Min(100.0, $B.disk) }
+}
+$PerfNames = [ordered]@{ cpu = 'CPU use %'; dpc = 'DPC time %'; isr = 'Interrupt time %'; dpcs = 'DPCs per second'; ints = 'Interrupts per second'; ctx = 'Context switches per second'; queue = 'Processor queue'; freemb = 'Free memory MB'; disk = 'Disk busy %' }
+function Get-Stats([double[]]$V) {
+    $s = @($V | Sort-Object); $n = $s.Count
+    $mid = if ($n % 2) { $s[($n - 1) / 2] } else { ($s[$n / 2 - 1] + $s[$n / 2]) / 2 }
+    return [pscustomobject]@{ avg = [math]::Round(($s | Measure-Object -Average).Average, 2); median = [math]::Round($mid, 2); p95 = [math]::Round($s[[math]::Max(0, [int][math]::Ceiling($n * 0.95) - 1)], 2); max = [math]::Round($s[$n - 1], 2); min = [math]::Round($s[0], 2) }
+}
+function Measure-Perf([int]$Count, [int]$GapMs) {
+    $rows = @()
+    if ($script:Mock) { $rows = @(Get-Inventory 'samples' { }) | Select-Object -First $Count }
+    else {
+        $prev = Read-PerfRaw; $w = [Diagnostics.Stopwatch]::StartNew()
+        for ($i = 1; $i -le $Count; $i++) {
+            $wait = $i * $GapMs - $w.ElapsedMilliseconds
+            if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+            $now = Read-PerfRaw; $rows += Get-PerfDelta $prev $now; $prev = $now
+            [Console]::Write("`r  Sample " + $i + ' of ' + $Count + ' ')
+        }
+        [Console]::Write("`r                          `r")
+    }
+    return @($rows)
+}
+function New-PerfRun([string]$Kind, [int]$Count, [int]$GapMs) {
+    $t0 = Get-Date; $rows = @(Measure-Perf $Count $GapMs)
+    if (-not $rows.Count) { throw 'No sample could be read' }
+    $st = [ordered]@{}
+    foreach ($k in $PerfNames.Keys) { $st[$k] = Get-Stats ([double[]]@($rows | ForEach-Object { $_.$k })) }
+    $plan = Read-Item ([pscustomobject]@{ t = 'power'; p = ''; n = '' })
+    $procs = if ($script:Mock) { 0 } else { @(Get-Process).Count }
+    return [pscustomobject]@{ tool = 'Dex Tweaks'; kind = $Kind; created = $t0.ToString('s'); build = $Build; samples = $rows.Count; gapms = $GapMs; seconds = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1); powerplan = [string]$plan.d; processes = $procs; stats = [pscustomobject]$st; raw = $rows; limits = ($PerfNote -join ' ') }
+}
+function Show-Stats($Run) {
+    Say ('Samples: ' + $Run.samples + ', one every ' + ($Run.gapms / 1000) + ' s')
+    Say
+    Note 'INDICATOR                       AVERAGE    MEDIAN     95%        HIGHEST'
+    foreach ($k in $PerfNames.Keys) { $x = $Run.stats.$k; Say ((Cut $PerfNames[$k] 32) + (Cut ([string]$x.avg) 11) + (Cut ([string]$x.median) 11) + (Cut ([string]$x.p95) 11) + $x.max) }
+    Say
+}
+function Get-RunFile([string]$Kind, [string]$Slot) { return (Join-Path $ReportDir ($Kind + '_' + $Slot + '.json')) }
+function Invoke-PerfRun([string]$Kind, [string]$Slot, [string]$Size) {
+    if ($Kind -notin 'latency', 'benchmark' -or $Slot -notin 'before', 'after', 'now') { Finish 50; return }
+    $n = if ($Size -eq 'long') { 60 } else { 20 }
+    $run = New-PerfRun $Kind $n 1000
+    Show-Stats $run
+    if ($Kind -eq 'latency') { Show-LatencyAdvice $run }
+    foreach ($l in $PerfNote) { Note $l }
+    if ($Slot -ne 'now') { Write-TextSafe (Get-RunFile $Kind $Slot) (ConvertTo-Json -InputObject $run -Depth 8); Say; Say ('Saved as the "' + $Slot + '" measurement.') }
+    else { Write-TextSafe (Get-RunFile $Kind 'last') (ConvertTo-Json -InputObject $run -Depth 8) }
+    $script:RC = 60
+}
+function Show-LatencyAdvice($Run) {
+    $d = $Run.stats.dpc; $i = $Run.stats.isr; $hint = @()
+    if ($Run.stats.cpu.avg -gt 30) { $hint += 'The CPU was busy during the test. Close programs and measure again at rest.' }
+    if ($d.avg -ge 3 -or $d.p95 -ge 8) { $hint += 'DPC time is above what an idle PC usually shows. Find the driver with LatencyMon, then look for an update of that driver.' }
+    if ($i.avg -ge 3) { $hint += 'Interrupt time is high. Unplug USB devices one at a time and measure again.' }
+    if (-not $hint.Count) { $hint += 'Nothing unusual in these counters. Short spikes can still exist: only a trace tool can see them.' }
+    foreach ($h in $hint) { SayWrap 'Reading' $h }
+    Say
+}
+function Compare-PerfRuns([string]$Kind) {
+    $a = Get-RunFile $Kind 'before'; $b = Get-RunFile $Kind 'after'
+    if (-not [IO.File]::Exists($a) -or -not [IO.File]::Exists($b)) { Finish 50 'Measure "before" and "after" first'; return }
+    $x = Read-Json $a; $y = Read-Json $b; $warn = @()
+    if ($x.samples -ne $y.samples -or $x.gapms -ne $y.gapms) { Finish 12 'The two measurements used a different number of samples or interval'; return }
+    if ($x.build -ne $y.build) { $warn += 'the Windows build changed' }
+    if ($x.powerplan -ne $y.powerplan) { $warn += 'the power plan is different' }
+    if ([math]::Abs($x.processes - $y.processes) -gt 25) { $warn += 'the number of running programs is very different' }
+    Say ('Before: ' + ($x.created -replace 'T', ' ') + '   After: ' + ($y.created -replace 'T', ' '))
+    if ($warn.Count) { Say ($cWn + 'Not a fair comparison: ' + ($warn -join ', ') + $cU) }
+    Say
+    Note 'INDICATOR                       BEFORE     AFTER      CHANGE     NORMAL VARIATION'
+    $rows = @()
+    foreach ($k in $PerfNames.Keys) {
+        $p = $x.stats.$k; $q = $y.stats.$k; $df = [math]::Round($q.median - $p.median, 2)
+        $noise = [math]::Round([math]::Max($p.p95 - $p.min, $q.p95 - $q.min), 2)
+        $same = ([math]::Abs($df) -le $noise)
+        Say ((Cut $PerfNames[$k] 32) + (Cut ([string]$p.median) 11) + (Cut ([string]$q.median) 11) + (Cut $(if ($df -gt 0) { '+' + $df } else { [string]$df }) 11) + $(if ($same) { $cG + 'inside' + $cU } else { $cA + 'outside' + $cU }) + ' ' + $noise)
+        $rows += [pscustomobject]@{ indicator = $PerfNames[$k]; before = $p.median; after = $q.median; change = $df; variation = $noise; conclusive = (-not $same) }
+    }
+    Say
+    Note '"Inside" means the change is no bigger than the swing within one measurement,'
+    Note 'so it proves nothing. None of this is FPS, frametime or input latency.'
+    $null = Export-Report ($Kind + '_compare') ([ordered]@{ tool = 'Dex Tweaks'; kind = ($Kind + '-compare'); created = (Get-Date -Format s); warnings = $warn; before = $x; after = $y; result = $rows; limits = ($PerfNote -join ' ') }) $rows
+    $script:RC = 60
+}
+function Export-PerfRun([string]$Kind) {
+    $f = @('last', 'after', 'before' | ForEach-Object { Get-RunFile $Kind $_ } | Where-Object { [IO.File]::Exists($_) } | Sort-Object { [IO.File]::GetLastWriteTimeUtc($_) } -Descending)
+    if (-not $f.Count) { Finish 50 'Measure first'; return }
+    $r = Read-Json $f[0]
+    $null = Export-Report $Kind $r @($r.raw)
+    $script:RC = 60
+}
+function Show-AdminDiag {
+    # What the machine is set to, without measuring anything.
+    $p = Read-Item ([pscustomobject]@{ t = 'power'; p = ''; n = '' })
+    $pn = ''
+    if (-not $script:Mock -and (& "$env:SystemRoot\System32\powercfg.exe" /getactivescheme | Out-String) -match '\((.+)\)') { $pn = $matches[1] }
+    Say ('Power plan:        ' + $(if ($pn) { $pn } else { Show-State $p }))
+    Say ('GPU scheduling:    ' + $(switch ((Read-Item ([pscustomobject]@{ t = 'reg'; p = $GfxKey; n = 'HwSchMode' })).d) { '2' { 'on' } '1' { 'off' } default { 'Windows default' } }))
+    $mi = Read-Item ([pscustomobject]@{ t = 'reg'; p = 'HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity'; n = 'Enabled' })
+    Say ('Memory integrity:  ' + $(if ($mi.d -eq '1') { 'on (safer, small CPU cost)' } else { 'off' }))
+    if (-not $script:Mock) {
+        try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; Say ('Up since:          ' + $os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm')); Say ('Free memory:       ' + [math]::Round($os.FreePhysicalMemory / 1MB, 1) + ' of ' + [math]::Round($os.TotalVisibleMemorySize / 1MB, 1) + ' GB') } catch { Note 'Windows did not return memory data.' }
+        try { foreach ($m in (Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop)) { Say ('Memory module:     ' + [math]::Round($m.Capacity / 1GB) + ' GB at ' + $m.ConfiguredClockSpeed + ' MT/s (rated ' + $m.Speed + ')') } } catch { Note 'Windows did not return memory module data.' }
+        try { foreach ($v in (Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.CurrentRefreshRate })) { Say ('Display:           ' + $v.CurrentHorizontalResolution + 'x' + $v.CurrentVerticalResolution + ' at ' + $v.CurrentRefreshRate + ' Hz on ' + $v.Name) } } catch { Note 'Windows did not return display data.' }
+    }
+    $script:RC = 0
+}
+
+# ---- games -----------------------------------------------------------------------------
+# Only per-user Windows settings and the user's own config files are changed. Game
+# folders, protected files, processes and anticheat services are never touched.
+function Get-SteamLibs {
+    $root = [string](Read-Value 'HKCU\Software\Valve\Steam' 'SteamPath') -replace '/', '\'
+    if (-not $root) { $root = [string](Read-Value 'HKLM\SOFTWARE\WOW6432Node\Valve\Steam' 'InstallPath') }
+    if (-not $root -or -not [IO.Directory]::Exists($root)) { return }
+    $libs = @($root); $f = Join-Path $root 'steamapps\libraryfolders.vdf'
+    if ([IO.File]::Exists($f)) { foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f), '"path"\s+"([^"]+)"')) { $libs += $m.Groups[1].Value.Replace('\\', '\') } }
+    return @($libs | ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() } | Sort-Object -Unique | Where-Object { [IO.Directory]::Exists($_) })
+}
+function Find-Exe([string[]]$Paths) { foreach ($p in $Paths) { if ($p -and [IO.File]::Exists($p)) { return $p } }; return '' }
+$GameInfo = [ordered]@{
+    valorant = @('Valorant', $true); cs2 = @('Counter-Strike 2', $true); warzone = @('Call of Duty / Warzone', $true)
+    fortnite = @('Fortnite', $true); roblox = @('Roblox', $true); minecraft = @('Minecraft Java', $false)
+}
+function Find-Game([string]$Key) {
+    switch ($Key) {
+        'valorant' {
+            $y = Join-Path $env:ProgramData 'Riot Games\Metadata\valorant.live\valorant.live.product_settings.yaml'
+            if ([IO.File]::Exists($y) -and [IO.File]::ReadAllText($y) -match '(?m)^product_install_full_path:\s*"?([^"\r\n]+)"?') { return (Find-Exe @(Join-Path ($matches[1].Trim() -replace '/', '\') 'ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe')) }
+        }
+        'cs2' { return (Find-Exe @(Get-SteamLibs | ForEach-Object { $_ + '\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe' })) }
+        'warzone' {
+            $p = @(Get-SteamLibs | ForEach-Object { $_ + '\steamapps\common\Call of Duty HQ\cod.exe' })
+            foreach ($u in (Get-ChildItem 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Call of Duty*' })) { $i = [string]$u.GetValue('InstallLocation'); if ($i) { $p += (Join-Path $i 'cod.exe'), (Join-Path $i '_retail_\cod.exe') } }
+            return (Find-Exe $p)
+        }
+        'fortnite' {
+            foreach ($f in @(Get-ChildItem (Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests\*.item') -ErrorAction SilentlyContinue)) {
+                try { $j = Read-Json $f.FullName } catch { continue }
+                if ([string]$j.AppName -eq 'Fortnite') { return (Find-Exe @(Join-Path ([string]$j.InstallLocation) 'FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe')) }
+            }
+        }
+        'roblox' { return (Find-Exe @(Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Roblox\Versions\*\RobloxPlayerBeta.exe') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object { $_.FullName })) }
+        'minecraft' {
+            $r = @((Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.4297127D64EC6_8wekyb3d8bbwe\LocalCache\Local\runtime'), (Join-Path $env:APPDATA '.minecraft\runtime'))
+            return (Find-Exe @(Get-ChildItem -Path @($r | Where-Object { [IO.Directory]::Exists($_) }) -Filter 'javaw.exe' -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object { $_.FullName }))
+        }
+    }
+    return ''
+}
+function Get-GameRow([string]$Key) {
+    $info = $GameInfo[$Key]
+    if (-not $info) { return $null }
+    $exe = if ($script:Mock) { [string]$script:Mock.inv['game:' + $Key] } else { [string](Find-Game $Key) }
+    return [pscustomobject]@{ key = $Key; title = $info[0]; guard = $info[1]; exe = $exe }
+}
+function Test-Guarded([string]$Exe) {
+    if ((Split-Path $Exe -Leaf) -match '(?i)valorant|fortnite|cs2|^cod|roblox|r5apex|pubg|tslgame|escapefromtarkov|rainbowsix|faceit') { return $true }
+    $d = Split-Path $Exe -Parent
+    for ($i = 0; $i -lt 4 -and $d; $i++) { foreach ($n in 'EasyAntiCheat', 'BattlEye', 'EasyAntiCheat_EOS') { if ([IO.Directory]::Exists((Join-Path $d $n))) { return $true } }; $d = Split-Path $d -Parent }
+    return $false
+}
+function Use-Game([string]$Key) {
+    $g = Get-GameRow $Key
+    if (-not $g) { Finish 50 'Unknown game'; return }
+    if (-not $g.exe) { Finish 12 ($g.title + ' was not found on this PC'); return }
+    Save-Selection 'game' @($g); $script:RC = 0
+}
+function Use-CustomGame([string]$Path) {
+    if (-not $Path -or $Path -notmatch '^[A-Za-z]:\\.+\.exe$' -or (-not $script:Mock -and -not [IO.File]::Exists($Path))) { Finish 50 'Choose an existing .exe file'; return }
+    if ($Path -match ('(?i)^' + [regex]::Escape($env:SystemRoot) + '\\')) { Finish 12 'Windows programs are not changed here'; return }
+    Save-Selection 'game' @([pscustomobject]@{ key = 'custom'; title = (Split-Path $Path -Leaf); guard = (Test-Guarded $Path); exe = $Path }); $script:RC = 0
+}
+$Layers = 'HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
+$Ifeo = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\'
+$FsoFlag = 'DISABLEDXMAXIMIZEDWINDOWEDMODE'
+function Show-Game {
+    $g = Get-Selection 'game' '1'
+    if (-not $g) { Finish 50 'Choose a game first'; return }
+    Say ($cA + $g.title + $cU)
+    SayWrap 'Program' $g.exe
+    SayWrap 'Protection' $(if ($g.guard) { 'Anticheat game: process priority and game files are not touched' } else { 'No anticheat folder was found' })
+    Say ('GPU choice                 ' + $(if ((Read-Value $DxPref $g.exe) -match 'GpuPreference=2') { 'high performance' } elseif ((Read-Value $DxPref $g.exe) -match 'GpuPreference=1') { 'power saving' } else { 'Windows decides' }))
+    Say ('Fullscreen optimizations   ' + $(if ((Read-Value $Layers $g.exe) -match $FsoFlag) { 'off for this game' } else { 'Windows default' }))
+    $p = Read-Value ($Ifeo + (Split-Path $g.exe -Leaf) + '\PerfOptions') 'CpuPriorityClass'
+    Say ('CPU priority at start      ' + $(if ($p -eq '3') { 'high' } elseif ($p -eq '6') { 'above normal' } elseif ($p) { 'value ' + $p } else { 'Windows default' }))
+    $script:RC = 0
+}
+function New-KeyFileItem([string]$Path, [string]$Sep, $Map, [string]$Label) {
+    # Replaces the value of keys the file already has. Nothing is added or reordered.
+    $s = Read-Item ([pscustomobject]@{ t = 'file'; p = $Path; n = '' })
+    if ($s.s -ne 'present') { return $null }
+    $txt = $Latin.GetString([Convert]::FromBase64String([string]$s.d)); $n = 0
+    foreach ($k in $Map.Keys) {
+        $rx = New-Object regex ('(?m)^(' + [regex]::Escape($k) + '[ \t]*' + $Sep + '[ \t]*)([^\r\n]*)')
+        if ($rx.IsMatch($txt)) { $v = [string]$Map[$k]; $txt = $rx.Replace($txt, [Text.RegularExpressions.MatchEvaluator] { param($m) $m.Groups[1].Value + $v }); $n++ }
+    }
+    if (-not $n) { return $null }
+    return [pscustomobject]@{ t = 'file'; p = $Path; n = ''; want = (New-State 'present' 'File' ([Convert]::ToBase64String($Latin.GetBytes($txt)))); label = $Label; keys = $n }
+}
+function Test-Running([string]$Name) { if ($script:Mock) { return (@($script:Mock.inv['running']) -contains $Name) }; return [bool](Get-Process -Name $Name -ErrorAction SilentlyContinue) }
+# What older Dex boosters left behind, per game. Only exact old values are removed.
+function Get-OldBooster([string]$Key) {
+    $o = @()
+    switch ($Key) {
+        'valorant' { foreach ($q in 'VALORANT', 'VALORANT-Shipping') { foreach ($n in 'Version', 'Application Name', 'Protocol', 'Local Port', 'Local IP', 'Local IP Prefix Length', 'Remote Port', 'Remote IP', 'Remote IP Prefix Length', 'DSCP Value', 'Throttle Rate') { $o += RegDel ('HKLM\SOFTWARE\Policies\Microsoft\Windows\QoS\' + $q) $n } }; foreach ($n in 'autoUpdateOnLaunch', 'pingUrl') { $o += RegDel 'HKCU\Software\Riot Games\Riot Client' $n } }
+        'fortnite' {
+            foreach ($n in 'ResolutionQuality', 'ShadowQuality', 'EffectsQuality', 'TexturesQuality', 'bSmoothFrameRate', 'ViewDistanceQuality', 'GameThreadPriority') { $o += RegDel 'HKCU\Software\Epic Games\Unreal Engine\Identifiers\Fortnite' ('sg.' + $n) }
+            $o += RegDel ($Ifeo + 'FortniteClient-Win64-Shipping.exe\PerfOptions') 'CpuPriorityClass'
+        }
+        'cs2' { foreach ($n in 'EnableOverlay', 'TcpAckFrequency', 'TcpNoDelay', 'AutoUpdateEnabled', 'SilentStartup') { $o += RegDel 'HKCU\Software\Valve\Steam' $n }; foreach ($n in 'MaxConnectionsPerServer', 'MaxConnectionsPer1_0Server') { $o += RegDel 'HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings' $n } }
+        'warzone' { foreach ($n in 'VideoMemoryScale', 'VerticalSyncEnabled') { $o += RegDel 'HKCU\Software\Activision\ModernWarfare' $n } }
+    }
+    return @($o | Where-Object { (Read-Item $_).s -ne 'absent' })
+}
+function New-GamePlan([string]$What) {
+    $g = Get-Selection 'game' '1'
+    if (-not $g) { Deny 50 'Choose a game first'; return }
+    switch ($What) {
+        'gpu' {
+            $n = @(Get-GpuRows).Count
+            Show-Plan (New-Plan 'GAME' ($g.title + ': high performance GPU') 'LOW' $false @(New-TokenItem $g.exe 'GpuPreference' '2' 'GPU choice for this game') $(if ($n -gt 1) { 'Makes sure the game does not start on the integrated GPU.' } else { 'Only matters with two GPUs, and one was found here: expect no change.' }) 'More battery use on laptops.' 'Same setting as Settings > Display > Graphics')
+        }
+        'fso' {
+            $t = @((Read-Value $Layers $g.exe) -split '\s+' | Where-Object { $_ -and $_ -ne '~' -and $_ -ne $FsoFlag }) + $FsoFlag
+            Show-Plan (New-Plan 'GAME' ($g.title + ': fullscreen optimizations off') 'MOD' $true @(Reg $Layers $g.exe 'String' ('~ ' + ($t -join ' ')) 'Compatibility flags') 'Some older DirectX 9 to 11 games get steadier frames in exclusive fullscreen.' 'Slower Alt+Tab and no overlays. DirectX 12 games ignore it.' 'Same box as the Compatibility tab of the file properties')
+        }
+        'priority' {
+            if ($g.guard) { Deny 12 'Anticheat games: changing how the process starts can be seen as tampering'; return }
+            $s = 'It applies to every program with this file name' + $(if ($g.key -eq 'minecraft') { ', so to all Java programs.' } else { '.' }) + ' If it uses all cores, sound, capture or voice chat can stutter.'
+            Show-Plan (New-Plan 'GAME' ($g.title + ': CPU priority above normal') 'MOD' $true @(Reg ($Ifeo + (Split-Path $g.exe -Leaf) + '\PerfOptions') 'CpuPriorityClass' 'DWord' '6' 'CPU priority at start') 'Can keep frametimes steadier while other programs use the CPU.' $s 'Standard Windows option, read when the program starts')
+        }
+        'capture' {
+            if ($g.guard) { Deny 12 'This is an anticheat game, not a capture program'; return }
+            Show-Plan (New-Plan 'GAME' ($g.title + ': capture priority') 'MOD' $true @((Reg ($Ifeo + (Split-Path $g.exe -Leaf) + '\PerfOptions') 'CpuPriorityClass' 'DWord' '6' 'CPU priority at start'), (Reg 'HKCU\System\GameConfigStore' 'GameDVR_Enabled' 'DWord' '0' 'Game Bar recording'), (Reg 'HKCU\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 'DWord' '1' 'Game Mode')) 'Helps the stream keep its frames when the game uses the whole CPU.' 'The game can lose some CPU time, and Game Bar stops recording. GPU scheduling is no longer changed here: see Display and MPO Lab.' 'Standard Windows options')
+        }
+        'clean' {
+            $o = @(Get-OldBooster $g.key)
+            if (-not $o.Count) { Finish 11 'Nothing from older Dex boosters was found'; return }
+            Show-Plan (New-Plan 'GAME' ($g.title + ': remove old booster values') 'LOW' $false $o 'Removes values the game never read, or that blocked updates.' 'None expected.')
+        }
+        'preset' {
+            if ($g.key -eq 'fortnite') {
+                if (Test-Running 'FortniteClient-Win64-Shipping') { Deny 12 'Close Fortnite first: it rewrites its settings when it closes'; return }
+                $it = New-KeyFileItem (Join-Path $env:LOCALAPPDATA 'FortniteGame\Saved\Config\WindowsClient\GameUserSettings.ini') '=' ([ordered]@{ 'sg.ViewDistanceQuality' = 1; 'sg.ShadowQuality' = 0; 'sg.GlobalIlluminationQuality' = 0; 'sg.ReflectionQuality' = 0; 'sg.PostProcessQuality' = 0; 'sg.EffectsQuality' = 0; 'sg.FoliageQuality' = 0; 'bMotionBlur' = 'False' }) 'GameUserSettings.ini'
+                if (-not $it) { Deny 12 'The settings file was not found. Open Fortnite once first'; return }
+                Show-Plan (New-Plan 'GAME' 'Fortnite: low graphics preset' 'LOW' $false @($it) ($it.keys.ToString() + ' graphics values go to low, the same ones as in the game menu. Less work for the GPU.') 'Lower image quality. Resolution and textures are kept.' 'The file of your own user, which the game menu also edits')
+            } elseif ($g.key -eq 'minecraft') {
+                if (Test-Running 'javaw') { Deny 12 'Close Minecraft first: it rewrites its settings when it closes'; return }
+                $d = Join-Path $env:APPDATA '.minecraft'
+                $a = New-KeyFileItem (Join-Path $d 'options.txt') ':' ([ordered]@{ 'graphicsMode' = 0; 'particles' = 1; 'entityShadows' = 'false'; 'biomeBlendRadius' = 1 }) 'options.txt'
+                $b = New-KeyFileItem (Join-Path $d 'optionsof.txt') ':' ([ordered]@{ 'ofAoLevel' = '0.0'; 'ofTrees' = 1; 'ofDroppedItems' = 1; 'ofRain' = 3; 'ofRainSplash' = 'false'; 'ofBetterGrass' = 3; 'ofConnectedTextures' = 3; 'ofVignette' = 1; 'ofAaLevel' = 0; 'ofAfLevel' = 1; 'ofFastMath' = 'true'; 'ofSmartAnimations' = 'true' }) 'optionsof.txt (OptiFine)'
+                $i = @(@($a, $b) | Where-Object { $_ })
+                if (-not $i.Count) { Deny 12 'No Minecraft settings file was found. Open the game once first'; return }
+                Show-Plan (New-Plan 'GAME' 'Minecraft: fast graphics preset' 'LOW' $false $i 'Less work per frame. Only keys these files already have are changed.' 'Simpler leaves, clouds and shadows. Render distance and controls are kept.' 'Your own settings files, not game files')
+            } else { Deny 12 'This game has no safe settings file to edit. Use its video menu' }
+        }
+        default { Deny 50 'Unknown action' }
+    }
+}
+$GameTips = @{
+    valorant = 'In the game: NVIDIA Reflex On + Boost if the GPU is at its limit, multithreaded rendering On, and fullscreen. Vanguard stays untouched.'
+    cs2 = 'In the game: NVIDIA Reflex or AMD Anti-Lag 2, MSAA 4x or lower, and shadows no lower than needed to see enemies. No launch option is needed.'
+    warzone = 'In the game: let "Shader preloading" finish after each driver update, and set VRAM scale so the bar stays below the limit. The page file is no longer changed by Dex: a fixed size can crash games.'
+    fortnite = 'In the game: Performance rendering mode lightens the CPU and GPU most. Let shaders compile in the lobby after updates.'
+    roblox = 'In the game: the frame rate limit is in Settings since 2024. Dex does not write FastFlags or registry limits: Roblox only accepts a short list of flags and its anticheat watches changes.'
+    minecraft = 'Memory: 2 to 4 GB (-Xmx4G) is enough without big mod packs. Too much memory makes pauses longer. The Sodium mod helps more than any Windows setting.'
+    custom = 'Check the result with CapFrameX or PresentMon: the same scene, three runs before and three after.'
+}
+function Show-GameTips {
+    $g = Get-Selection 'game' '1'
+    if (-not $g) { Finish 50 'Choose a game first'; return }
+    SayWrap 'Tip' $GameTips[[string]$g.key]; $script:RC = 0
+}
+
+# ---- startup manager ---------------------------------------------------------------------
+# Uses the same on/off record as Task Manager (StartupApproved), so nothing is
+# deleted: the entry stays where it is and Windows just skips it.
+$ApprovedBase = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\'
+function Get-CmdFile([string]$Cmd) {
+    $c = [Environment]::ExpandEnvironmentVariables($Cmd).Trim()
+    if ($c -match '^"([^"]+)"') { return $matches[1] }
+    if ($c -match '^(.+?\.(?:exe|cmd|bat|lnk|vbs))\b') { return $matches[1] }
+    return ''
+}
+function Get-StartupRows {
+    return @(Get-Inventory 'startup' {
+        foreach ($s in @(@('HKCU', 'Software\Microsoft\Windows\CurrentVersion\Run', 'Run', 'Your user'), @('HKLM', 'SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'Run', 'All users'), @('HKLM', 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'Run32', 'All users, 32-bit'))) {
+            $k = (Open-RegRoot $s[0]).OpenSubKey($s[1], $false)
+            if (-not $k) { continue }
+            foreach ($n in $k.GetValueNames()) { if ($n) { [pscustomobject]@{ t = 'reg'; p = ($s[0] + '\' + $ApprovedBase + $s[2]); n = $n; name = $n; from = $s[3]; cmd = [string]$k.GetValue($n) } } }
+            $k.Close()
+        }
+        foreach ($s in @(@('HKCU', [Environment]::GetFolderPath('Startup'), 'Your Startup folder'), @('HKLM', [Environment]::GetFolderPath('CommonStartup'), 'Shared Startup folder'))) {
+            if (-not $s[1] -or -not [IO.Directory]::Exists($s[1])) { continue }
+            foreach ($f in (Get-ChildItem -LiteralPath $s[1] -File | Where-Object { $_.Name -ne 'desktop.ini' })) { [pscustomobject]@{ t = 'reg'; p = ($s[0] + '\' + $ApprovedBase + 'StartupFolder'); n = $f.Name; name = $f.BaseName; from = $s[2]; cmd = $f.FullName } }
+        }
+        foreach ($t in (Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -notlike '\Microsoft\*' -and @($_.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' }).Count })) {
+            $a = @($t.Actions | Where-Object { $_.Execute })[0]
+            [pscustomobject]@{ t = 'task'; p = [string]$t.TaskPath; n = [string]$t.TaskName; name = [string]$t.TaskName; from = 'Logon task'; cmd = $(if ($a) { [string]$a.Execute } else { '' }) }
+        }
+    })
+}
+function Test-StartupOn($R) {
+    $s = Read-Item ([pscustomobject]@{ t = $R.t; p = $R.p; n = $R.n })
+    if ($s.s -eq 'failed') { return $null }
+    if ($R.t -eq 'task') { return ($s.d -ne 'Disabled') }
+    if ($s.s -eq 'absent' -or -not $s.d) { return $true }
+    return (([Convert]::ToInt32(([string]$s.d).Substring(0, 2), 16) -band 1) -eq 0)
+}
+function Test-StartupLocked($R) { return ($R.name -match '(?i)^SecurityHealth$|windows ?defender' -or (Get-CmdFile $R.cmd) -match '(?i)\\SecurityHealthSystray\.exe$') }
+function Show-Startup {
+    $rows = @(Get-StartupRows | Sort-Object from, name)
+    Save-Selection 'startup' $rows
+    if (-not $rows.Count) { Note 'No program starts with Windows.'; $script:RC = 12; return }
+    Note '#    PROGRAM                        STATE       FROM                    MAKER'
+    $i = 0
+    foreach ($r in $rows) {
+        $i++; $on = Test-StartupOn $r; $co = ''
+        $f = Get-CmdFile $r.cmd
+        if ($f -and -not $script:Mock) { try { $co = [string][Diagnostics.FileVersionInfo]::GetVersionInfo($f).CompanyName } catch { $co = '' }; if (-not [IO.File]::Exists($f) -and $f -match '\\') { $co = 'file is missing' } }
+        $st = if (Test-StartupLocked $r) { $cG + (Cut 'protected' 12) } elseif ($null -eq $on) { $cWn + (Cut 'unreadable' 12) } elseif ($on) { $cOk + (Cut 'on' 12) } else { $cWn + (Cut 'off' 12) }
+        Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $r.name 31) + $st + $cU + (Cut $r.from 24) + (Cut $co 26))
+    }
+    $script:RC = 0
+}
+function New-StartupPlan([string]$Index) {
+    $r = Get-Selection 'startup' $Index
+    if (-not $r) { Deny 50 'Choose a number from the list'; return }
+    if (Test-StartupLocked $r) { Deny 12 'Windows Security shows its alerts from here'; return }
+    $on = Test-StartupOn $r
+    if ($null -eq $on) { Deny 22 'The current state could not be read'; return }
+    if ($r.t -eq 'task') { $it = [pscustomobject]@{ t = 'task'; p = $r.p; n = $r.n; want = (New-State 'present' 'Task' $(if ($on) { 'Disabled' } else { 'Enabled' })); label = $r.name } }
+    else {
+        $hex = if ($on) { '03000000' + [BitConverter]::ToString([BitConverter]::GetBytes([DateTime]::UtcNow.ToFileTimeUtc())).Replace('-', '') } else { '020000000000000000000000' }
+        $it = Reg $r.p $r.n 'Binary' $hex ($r.name + ' on/off record')
+    }
+    Say ('Command: ' + (Cut $r.cmd 66)); Say
+    Show-Plan (New-Plan 'STARTUP' ($(if ($on) { 'Do not start with Windows: ' } else { 'Start with Windows: ' }) + $r.name) 'LOW' $false @($it) $(if ($on) { 'Faster sign-in and less memory use until you open it yourself.' } else { 'The program opens at sign-in again.' }) $(if ($on) { 'Its updates, sync, hotkeys or tray icon wait until you open it.' } else { 'Slightly slower sign-in.' }) 'Same record as the Startup page of Task Manager')
+}
+
+# ---- dns and hosts ---------------------------------------------------------------------------
+$DnsProfiles = @(
+    [pscustomobject]@{ name = 'Cloudflare'; v4 = '1.1.1.1,1.0.0.1'; v6 = '2606:4700:4700::1111,2606:4700:4700::1001'; note = 'No filter.' }
+    [pscustomobject]@{ name = 'Google'; v4 = '8.8.8.8,8.8.4.4'; v6 = '2001:4860:4860::8888,2001:4860:4860::8844'; note = 'No filter.' }
+    [pscustomobject]@{ name = 'Quad9'; v4 = '9.9.9.9,149.112.112.112'; v6 = '2620:fe::fe,2620:fe::9'; note = 'Blocks known malware sites.' }
+    [pscustomobject]@{ name = 'AdGuard'; v4 = '94.140.14.14,94.140.15.15'; v6 = '2a10:50c0::ad1:ff,2a10:50c0::ad2:ff'; note = 'Blocks ads and trackers; some sites can break.' }
+)
+function New-DnsItem([string]$Guid, [string]$Fam, [string]$List, [string]$Name) {
+    $w = if ($List) { New-State 'present' 'Dns' $List } else { New-State 'absent' }
+    return [pscustomobject]@{ t = 'dns'; p = $Guid; n = $Fam; want = $w; label = ($Name + ' IPv' + $Fam + ' DNS') }
+}
+function Show-DnsAdapters {
+    $rows = @(Get-AdapterRows)
+    Save-Selection 'adapter' $rows
+    if (-not $rows.Count) { Note 'No physical network adapter was found.'; $script:RC = 12; return }
+    $i = 0
+    foreach ($a in $rows) {
+        $i++
+        Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $a.name 26) + $(if ($a.state -eq 'Up') { $cOk + 'connected' } else { $cG + 'not connected' }) + $cU)
+        foreach ($f in '4', '6') { $s = Read-Item ([pscustomobject]@{ t = 'dns'; p = $a.guid; n = $f }); Note ('     IPv' + $f + ': ' + $(if ($s.s -eq 'absent') { 'automatic, from the router' } else { Show-State $s })) }
+    }
+    $script:RC = 0
+}
+function Test-Managed { if ($script:Mock) { return ([string]$script:Mock.inv['domain'] -eq '1') }; try { return [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain } catch { return $false } }
+function Test-HasIpv6([string]$Guid) { if ($script:Mock) { return $true }; try { return [bool](Get-NetAdapter -ErrorAction Stop | Where-Object { $_.InterfaceGuid -eq $Guid } | Get-NetAdapterBinding -ComponentID ms_tcpip6 -ErrorAction Stop).Enabled } catch { return $false } }
+function New-DnsPlan([string]$Profile, [string]$Custom) {
+    $a = Get-Selection 'curadapter' '1'
+    if (-not $a) { Deny 50 'Choose an adapter first'; return }
+    $v4 = ''; $v6 = ''; $name = ''; $note = ''
+    if ($Profile -eq 'auto') { $name = 'automatic' }
+    elseif ($Profile -eq 'custom') {
+        $g4 = @(); $g6 = @()
+        foreach ($x in @($Custom -split '[,;\s]+' | Where-Object { $_ })) {
+            $ip = $null
+            if (-not [Net.IPAddress]::TryParse($x, [ref]$ip) -or ($ip.AddressFamily -eq 'InterNetwork' -and $x -notmatch '^\d{1,3}(\.\d{1,3}){3}$') -or $x -in '0.0.0.0', '::', '255.255.255.255') { Deny 50 ('Not a valid address: ' + (Cut $x 30).Trim()); return }
+            if ($ip.AddressFamily -eq 'InterNetwork') { $g4 += $ip.ToString() } else { $g6 += $ip.ToString() }
+        }
+        if (-not $g4.Count -and -not $g6.Count) { Deny 50 'Type one or two addresses'; return }
+        if ($g4.Count -gt 2 -or $g6.Count -gt 2) { Deny 50 'Two addresses per family at most'; return }
+        $v4 = $g4 -join ','; $v6 = $g6 -join ','; $name = 'your servers'; $note = 'Dex does not test them first.'
+    } elseif ($Profile -match '^[1-4]$') { $q = $DnsProfiles[[int]$Profile - 1]; $v4 = $q.v4; $v6 = $q.v6; $name = $q.name; $note = $q.note }
+    else { Deny 50 'Choose a profile from the list'; return }
+    $items = @(New-DnsItem $a.guid '4' $v4 $a.name)
+    if (Test-HasIpv6 $a.guid) { $items += New-DnsItem $a.guid '6' $v6 $a.name }
+    $man = Test-Managed
+    Show-Plan (New-Plan 'DNS' ($a.name + ': DNS ' + $name) $(if ($man) { 'HIGH' } else { 'LOW' }) $false $items ('Names can resolve faster or be filtered. It does not lower the ping inside a game. ' + $note).Trim() $(if ($man) { 'This PC belongs to a domain: sign-in and company resources can stop working.' } else { 'Router names, parental controls, Pi-hole, hotel logins or a VPN can depend on the current DNS.' }) 'Works with any provider' 'Dex puts back the previous servers, or automatic')
+}
+function Invoke-DnsQuick {
+    if (Test-Managed) { Finish 12 'This PC belongs to a domain, its DNS is kept'; return }
+    $items = @()
+    foreach ($a in @(Get-AdapterRows | Where-Object { $_.state -eq 'Up' })) { $items += New-DnsItem $a.guid '4' $DnsProfiles[0].v4 $a.name; if (Test-HasIpv6 $a.guid) { $items += New-DnsItem $a.guid '6' $DnsProfiles[0].v6 $a.name } }
+    if (-not $items.Count) { Finish 12 'No adapter is connected'; return }
+    $r = Invoke-Items $items 'DNS' 'Cloudflare DNS on connected adapters'
+    Finish $r.code $r.detail
+    Add-History 'DNS' 'Cloudflare DNS on connected adapters' $r.code $(if ($r.dir) { Split-Path $r.dir -Leaf } else { '' }) $r.detail
+}
+# Blocking these would break updates, sign-in, certificates, security or games.
+$HostsKeep = '(?i)(^|\.)(microsoft|windows|windowsupdate|live|microsoftonline|office|office365|msftconnecttest|msftncsi|azure|azureedge|msauth|msftauth|skype|xboxlive|xbox|digicert|verisign|letsencrypt|globalsign|sectigo|usertrust|comodoca|identrust|entrust|amazontrust|google|gstatic|googleapis|apple|icloud|mozilla|github|githubusercontent|cloudflare|akamai|akamaiedge|avast|avg|bitdefender|eset|kaspersky|malwarebytes|mcafee|norton|symantec|steampowered|steamcommunity|epicgames|riotgames|battle|battleye|easyanticheat|easy|faceit|roblox|mojang|minecraft|minecraftservices|nvidia|amd|intel|localhost|local)(\.[a-z]{2,10}){0,2}$|\.(gov|mil|bank)(\.[a-z]{2})?$'
+function Test-Domain([string]$D) { return ($D.Length -le 253 -and $D -match '^(?=.*[a-zA-Z])([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$') }
+function Get-DexHosts { $s = Read-HostsState; if ($s.s -eq 'present') { return @($s.d | Where-Object { $_ }) }; return @() }
+function Read-HostsState { return (Read-Item ([pscustomobject]@{ t = 'hosts'; p = ''; n = '' })) }
+function Show-Hosts {
+    $s = Read-HostsState
+    if ($s.s -eq 'failed') { Finish 20 $s.d; return }
+    $mine = @(Get-DexHosts); Save-Selection 'hosts' @($mine | ForEach-Object { [pscustomobject]@{ line = $_ } })
+    if (-not $script:Mock) {
+        $f = Get-HostsPath; $other = @()
+        if ([IO.File]::Exists($f)) {
+            $in = $false
+            foreach ($l in [IO.File]::ReadAllLines($f, $Latin)) { if ($l.StartsWith($HostsBegin)) { $in = $true }; if (-not $in -and $l.Trim() -and -not $l.Trim().StartsWith('#')) { $other += $l.Trim() }; if ($l.StartsWith($HostsEnd)) { $in = $false } }
+        }
+        Say ('Entries from Windows or other programs: ' + $other.Count + $(if ($other.Count) { ' (Dex never edits them)' } else { '' }))
+        foreach ($l in @($other | Select-Object -First 12)) { Note ('     ' + (Cut $l 70)) }
+        if ($other.Count -gt 12) { Note ('     and ' + ($other.Count - 12) + ' more') }
+        $bad = @($other | Where-Object { $_ -match '^(0\.0\.0\.0|127\.0\.0\.1|::1?)\s' -and @($_ -split '\s+' | Select-Object -Skip 1 | Where-Object { $_ -match $HostsKeep -and $_ -notmatch '(?i)localhost' }).Count })
+        if ($bad.Count) { Say ($cWn + $bad.Count + ' of them block Windows, sign-in, security or game services.' + $cU) }
+        Say
+    }
+    Say ('Entries created by Dex: ' + $mine.Count)
+    $i = 0; foreach ($l in $mine) { $i++; Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + $l) }
+    $script:RC = 0
+}
+function New-HostsPlan([string]$Mode, [string]$Value) {
+    $s = Read-HostsState
+    if ($s.s -eq 'failed') { Deny 22 $s.d; return }
+    $mine = @(Get-DexHosts)
+    if ($Mode -eq 'add') {
+        $d = $Value.Trim().ToLowerInvariant() -replace '^https?://', '' -replace '/.*$', ''
+        if (-not (Test-Domain $d)) { Deny 50 'Type one domain, such as ads.example.com'; return }
+        if ($d -match $HostsKeep) { Deny 12 'Windows, sign-in, certificates, security or games need this domain'; return }
+        $new = @($mine | Where-Object { $_ -ne ('0.0.0.0 ' + $d) }) + ('0.0.0.0 ' + $d); $title = 'Block ' + $d
+    } elseif ($Mode -eq 'remove') {
+        $r = Get-Selection 'hosts' $Value
+        if (-not $r) { Deny 50 'Choose a number from the list'; return }
+        $new = @($mine | Where-Object { $_ -ne $r.line }); $title = 'Unblock ' + ($r.line -split '\s+')[1]
+    } elseif ($Mode -eq 'clear') { $new = @(); $title = 'Remove every Dex entry' } else { Deny 50 'Unknown action'; return }
+    $w = if ($new.Count) { New-State 'present' 'List' $new } else { New-State 'absent' }
+    Show-Plan (New-Plan 'HOSTS' $title $(if ($Mode -eq 'add') { 'MOD' } else { 'LOW' }) $false @([pscustomobject]@{ t = 'hosts'; p = ''; n = ''; want = $w; label = 'Dex block in the hosts file' }) $(if ($Mode -eq 'add') { 'Programs that use Windows name lookup can no longer reach it.' } else { 'The domain opens normally again.' }) $(if ($Mode -eq 'add') { 'Sites or apps that need it can fail. Browsers with their own secure DNS ignore the hosts file, and Windows Security can warn about the change.' } else { 'None expected.' }) 'Only the block marked as DexTweaks is changed' 'Dex removes only its own lines')
+}
+
+# ---- shader cache --------------------------------------------------------------------------------
+function Get-ShaderTargets {
+    if ($script:Mock) { return @($script:Mock.inv['shader'] | Where-Object { $_ }) }
+    $l = $env:LOCALAPPDATA; $ll = Join-Path (Split-Path $l -Parent) 'LocalLow'
+    $o = @(
+        [pscustomobject]@{ name = 'NVIDIA'; run = ''; dirs = @(($l + '\NVIDIA\DXCache'), ($l + '\NVIDIA\GLCache'), ($ll + '\NVIDIA\PerDriverVersion\DXCache'), ($ll + '\NVIDIA\PerDriverVersion\GLCache'), ($env:ProgramData + '\NVIDIA Corporation\NV_Cache')) }
+        [pscustomobject]@{ name = 'AMD'; run = ''; dirs = @(($l + '\AMD\DxCache'), ($l + '\AMD\DxcCache'), ($l + '\AMD\Dx9Cache'), ($l + '\AMD\GLCache'), ($l + '\AMD\VkCache'), ($l + '\AMD\OglpCache'), ($ll + '\AMD\DxCache'), ($ll + '\AMD\DxcCache')) }
+        [pscustomobject]@{ name = 'Intel'; run = ''; dirs = @(($l + '\Intel\ShaderCache'), ($ll + '\Intel\ShaderCache')) }
+        [pscustomobject]@{ name = 'DirectX (Windows)'; run = ''; dirs = @($l + '\D3DSCache') }
+    )
+    $st = @(Get-SteamLibs | ForEach-Object { $_ + '\steamapps\shadercache' })
+    $o += [pscustomobject]@{ name = 'Steam'; run = 'steam'; dirs = $st }
+    return $o
+}
+function Test-Link([string]$Path) { return (([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) }
+# Lists files without following links or junctions, so nothing outside is reached.
+function Get-CacheFiles([string]$Dir) {
+    if (-not [IO.Directory]::Exists($Dir) -or (Test-Link $Dir)) { return }
+    $todo = New-Object Collections.Stack; $todo.Push($Dir)
+    while ($todo.Count) {
+        $d = $todo.Pop()
+        try { $fs = [IO.Directory]::GetFiles($d); $ds = [IO.Directory]::GetDirectories($d) } catch { continue }
+        foreach ($f in $fs) { try { if (-not (Test-Link $f)) { New-Object IO.FileInfo $f } } catch { continue } }
+        foreach ($s in $ds) { try { if (-not (Test-Link $s)) { $todo.Push($s) } } catch { continue } }
+    }
+}
+function Show-Shaders {
+    $rows = @()
+    foreach ($t in Get-ShaderTargets) {
+        $have = @($t.dirs | Where-Object { [IO.Directory]::Exists($_) }); if (-not $have.Count) { continue }
+        $sum = 0L; $cnt = 0
+        foreach ($d in $have) { foreach ($f in Get-CacheFiles $d) { $sum += $f.Length; $cnt++ } }
+        $rows += [pscustomobject]@{ name = $t.name; run = $t.run; dirs = $have; mb = [math]::Round($sum / 1MB, 1); files = $cnt }
+    }
+    Save-Selection 'shader' $rows
+    if (-not $rows.Count) { Note 'No shader cache was found.'; $script:RC = 12; return }
+    Note '#    CACHE                  SIZE           FILES'
+    $i = 0
+    foreach ($r in $rows) { $i++; Say ($cA + (Cut ('[' + $i + ']') 5) + $cU + (Cut $r.name 23) + (Cut (([string]$r.mb) + ' MB') 15) + $r.files) }
+    Say
+    Note 'A large cache is normal and makes games smoother. Clean it only to fix graphics'
+    Note 'glitches or crashes, after a driver change, or to free disk space.'
+    $script:RC = 0
+}
+function Clear-Shader([string]$Index) {
+    $r = Get-Selection 'shader' $Index
+    if (-not $r) { Finish 50 'Choose a number from the list'; return }
+    $t = @(Get-ShaderTargets | Where-Object { $_.name -eq $r.name })[0]
+    if (-not $t) { Finish 50 'This cache no longer exists'; return }
+    if ($t.run -and (Test-Running $t.run)) { Finish 12 ('Close ' + $t.name + ' first'); return }
+    if (-not $script:Mock) { Assert-RealWrite }
+    $gone = 0L; $kept = 0; $n = 0
+    foreach ($d in $t.dirs) { foreach ($f in @(Get-CacheFiles $d)) { $len = $f.Length; try { [IO.File]::Delete($f.FullName); $gone += $len; $n++ } catch { $kept++ } } }
+    $txt = ([string][math]::Round($gone / 1MB, 1)) + ' MB freed in ' + $n + ' files' + $(if ($kept) { ', ' + $kept + ' in use were kept' } else { '' })
+    $code = if ($n -eq 0 -and $kept) { 20 } elseif ($kept) { 21 } elseif ($n) { 0 } else { 11 }
+    Finish $code $txt
+    Add-History 'SHADER' ('Clean ' + $t.name) $code '' $txt
+}
+
+# ---- windows repair center ----------------------------------------------------------------------------
+function Show-Svc([string]$Name, [string]$What) {
+    $s = Read-Item ([pscustomobject]@{ t = 'svc'; p = ''; n = $Name })
+    $bad = ($s.s -ne 'present' -or $s.d -eq 'Disabled')
+    Say ((Cut ($What + ' (' + $Name + ')') 48) + $(if ($bad) { $cBad } else { $cOk }) + $(if ($s.s -eq 'absent') { 'not installed' } else { (Show-State $s) + ' ' + [string]$s.x }) + $cU)
+    return
+}
+$WuPol = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+$WuBlocks = @(@(($WuPol + '\AU'), 'NoAutoUpdate'), @($WuPol, 'DisableWindowsUpdateAccess'), @($WuPol, 'DoNotConnectToWindowsUpdateInternetLocations'), @('HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\WindowsUpdate', 'DisableWindowsUpdateAccess'))
+$WuSvc = @(@('wuauserv', 'Windows Update', 'Manual'), @('UsoSvc', 'Update Orchestrator', 'Automatic'), @('BITS', 'Background transfer', 'Manual'), @('CryptSvc', 'Cryptographic Services', 'Automatic'), @('DoSvc', 'Delivery Optimization', 'Automatic'), @('TrustedInstaller', 'Windows Modules Installer', 'Manual'), @('msiserver', 'Windows Installer', 'Manual'))
+$StorePol = @(@('HKLM\SOFTWARE\Policies\Microsoft\WindowsStore', 'RemoveWindowsStore'), @('HKLM\SOFTWARE\Policies\Microsoft\WindowsStore', 'DisableStoreApps'), @('HKCU\Software\Policies\Microsoft\WindowsStore', 'RemoveWindowsStore'))
+$StoreSvc = @(@('InstallService', 'Microsoft Store Install Service', 'Manual'), @('ClipSVC', 'Client License Service', 'Manual'), @('AppXSvc', 'AppX Deployment', 'Manual'), @('LicenseManager', 'License Manager', 'Manual'), @('wlidsvc', 'Microsoft Account sign-in', 'Manual'))
+$Toast = @(@('HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications', 'ToastEnabled'), @('HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings', 'NOC_GLOBAL_SETTING_TOASTS_ENABLED'))
+$ToastPol = @(@('HKCU\Software\Policies\Microsoft\Windows\Explorer', 'DisableNotificationCenter'), @('HKCU\Software\Policies\Microsoft\Windows\CurrentVersion\PushNotifications', 'NoToastApplicationNotification'))
+function Show-Policies($List) { $n = 0; foreach ($x in $List) { $v = Read-Value $x[0] $x[1]; if ($v -notin '', '0') { $n++; Say ($cWn + 'Blocking policy: ' + $cU + $x[1] + ' = ' + $v) } }; if (-not $n) { Say ($cOk + 'No blocking policy found' + $cU) } }
+function Show-RecentErrors([string]$Log, [string]$Provider, [int[]]$Ids, [string]$Match) {
+    if ($script:Mock) { return }
+    try {
+        $h = @{ LogName = $Log; StartTime = (Get-Date).AddDays(-14); Id = $Ids }; if ($Provider) { $h.ProviderName = $Provider }
+        $e = @(Get-WinEvent -FilterHashtable $h -MaxEvents 200 -ErrorAction Stop | Where-Object { -not $Match -or $_.Message -match $Match })
+        Say ('Failures in the last 14 days: ' + $(if ($e.Count) { $cWn } else { $cOk }) + $e.Count + $cU + $(if ($e.Count) { ', latest ' + $e[0].TimeCreated.ToString('yyyy-MM-dd HH:mm') } else { '' }))
+        return $e
+    } catch { Say 'Failures in the last 14 days: 0 or not readable' }
+}
+function Show-Repair([string]$What) {
+    switch ($What) {
+        'update' {
+            foreach ($s in $WuSvc) { Show-Svc $s[0] $s[1] }
+            Show-Policies $WuBlocks
+            $w = Read-Value $WuPol 'WUServer'; if ($w) { Say ($cWn + 'Updates come from a company server: ' + $cU + (Cut $w 40)) }
+            if (-not $script:Mock) {
+                $rb = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+                Say ('Restart waiting:  ' + $(if ($rb) { $cWn + 'yes, restart before any repair' } else { $cOk + 'no' }) + $cU)
+                try { $q = Get-CimInstance Win32_QuickFixEngineering -ErrorAction Stop | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1; if ($q) { Say ('Latest update:    ' + $q.HotFixID + ' on ' + $q.InstalledOn.ToString('yyyy-MM-dd')) } } catch { Note 'The update list could not be read.' }
+            }
+            $e = @(Show-RecentErrors 'System' 'Microsoft-Windows-WindowsUpdateClient' @(20) '')
+            foreach ($x in @($e | Where-Object { $_.Message } | Select-Object -First 3)) { if ($x.Message -match '0x[0-9a-fA-F]{8}') { Note ('     ' + $x.TimeCreated.ToString('yyyy-MM-dd') + ' error ' + $matches[0]) } }
+        }
+        'time' {
+            Show-Svc 'W32Time' 'Windows Time'
+            $t = 'HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Parameters'
+            Say ('Time source:      ' + $(switch (Read-Value $t 'Type') { 'NTP' { 'internet server' } 'NT5DS' { 'domain' } 'NoSync' { 'never synchronized' } default { 'mixed or default' } }))
+            Say ('Server:           ' + (Read-Value $t 'NtpServer'))
+            Say ('Time zone:        ' + [TimeZoneInfo]::Local.DisplayName)
+        }
+        'explorer' {
+            $wl = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+            $sh = Read-Value $wl 'Shell'; $ui = Read-Value $wl 'Userinit'
+            Say ('Windows shell:    ' + $(if ($sh -match '(?i)^explorer\.exe$') { $cOk + $sh } else { $cBad + $sh + ' - not the default, check it for malware' }) + $cU)
+            Say ('Sign-in program:  ' + $(if ($ui -match '(?i)^[a-z]:\\windows\\system32\\userinit\.exe,?$') { $cOk + $ui } else { $cBad + $ui + ' - not the default' }) + $cU)
+            $u = Read-Value 'HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon' 'Shell'; if ($u) { Say ($cBad + 'Your user replaces the shell with: ' + $cU + $u) }
+            $e = @(Show-RecentErrors 'Application' 'Application Error' @(1000) '(?i)explorer\.exe')
+            foreach ($g in @($e | Where-Object { $_.Properties.Count -gt 3 } | Group-Object { [string]$_.Properties[3].Value } | Sort-Object Count -Descending | Select-Object -First 3)) { Note ('     ' + $g.Count + ' in ' + $g.Name + $(if ($g.Name -notmatch '(?i)^(explorer|ntdll|kernelbase|twinui|shell32|combase|ucrtbase)') { ', probably from another program' } else { '' })) }
+        }
+        'notify' {
+            Show-Svc 'WpnService' 'Notification service'; Show-Svc 'WpnUserService' 'Notification service of the user'
+            foreach ($x in $Toast) { $v = Read-Value $x[0] $x[1]; Say ((Cut $x[1] 48) + $(if ($v -eq '0') { $cWn + 'off' } else { $cOk + 'on' }) + $cU) }
+            Show-Policies $ToastPol
+        }
+        'store' {
+            if (-not $script:Mock) { $p = Get-AppxPackage -Name Microsoft.WindowsStore -ErrorAction SilentlyContinue; Say ('Microsoft Store:  ' + $(if ($p) { $cOk + 'installed, version ' + $p.Version + ', status ' + $p.Status } else { $cBad + 'not installed for this user' }) + $cU) }
+            foreach ($s in $StoreSvc) { Show-Svc $s[0] $s[1] }
+            Show-Policies $StorePol
+        }
+        'visual' { foreach ($i in Get-VisualItems) { $c = Read-Item $i; Say ((Cut (Get-ItemLabel $i) 40) + $(if (Test-SameState $c $i.want) { $cOk + 'Windows default' } else { $cWn + (Show-State $c) }) + $cU) } }
+        default { Finish 50; return }
+    }
+    $script:RC = 0
+}
+function Get-VisualItems {
+    $d = 'HKCU\Control Panel\Desktop'; $e = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\'
+    return @((Reg ($e + 'VisualEffects') 'VisualFXSetting' 'DWord' '0'), (Reg $d 'UserPreferencesMask' 'Binary' '9E1E078012000000'), (Reg ($d + '\WindowMetrics') 'MinAnimate' 'String' '1'), (Reg $d 'DragFullWindows' 'String' '1'), (Reg $d 'FontSmoothing' 'String' '2'), (Reg $d 'MenuShowDelay' 'String' '400'), (Reg ($e + 'Advanced') 'TaskbarAnimations' 'DWord' '1'), (Reg ($e + 'Advanced') 'ListviewAlphaSelect' 'DWord' '1'), (Reg ($e + 'Advanced') 'ListviewShadow' 'DWord' '1'), (Reg 'HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 'DWord' '1'), (Reg 'HKCU\Software\Microsoft\Windows\DWM' 'EnableAeroPeek' 'DWord' '1'))
+}
+function Get-EnableItems($Svcs) { foreach ($s in $Svcs) { $c = Read-Item ([pscustomobject]@{ t = 'svc'; p = ''; n = $s[0] }); if ($c.s -eq 'present' -and $c.d -eq 'Disabled') { Svc $s[0] $s[2] } } }
+function Get-UnblockItems($Pols) { foreach ($x in $Pols) { if ((Read-Value $x[0] $x[1]) -notin '', '0') { RegDel $x[0] $x[1] } } }
+function New-RepairPlan([string]$What) {
+    $man = Test-Managed; $t = ''; $ben = ''; $side = 'None expected.'; $items = @()
+    switch ($What) {
+        'update' { $items = @(Get-EnableItems $WuSvc) + @(Get-UnblockItems $WuBlocks); $t = 'Bring Windows Update back'; $ben = 'Only disabled services and blocking policies are changed.'; $side = 'Windows can start downloading updates right away.' }
+        'store' { $items = @(Get-EnableItems $StoreSvc) + @(Get-UnblockItems $StorePol); $t = 'Bring the Microsoft Store back'; $ben = 'Only disabled services and blocking policies are changed.' }
+        'notify' { $items = @(Get-EnableItems @(@('WpnService', '', 'Automatic'), @('WpnUserService', '', 'Automatic'))) + @(Get-UnblockItems $ToastPol); foreach ($x in $Toast) { if ((Read-Value $x[0] $x[1]) -eq '0') { $items += Reg $x[0] $x[1] 'DWord' '1' } }; $t = 'Turn notifications back on'; $ben = 'Apps and Windows can show alerts again.' }
+        'time' {
+            if ($man) { Deny 12 'This PC gets its time from the company domain'; return }
+            $p = 'HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Parameters'
+            $items = @(Get-EnableItems @(, @('W32Time', '', 'Manual'))) + @((Reg $p 'Type' 'String' 'NTP'), (Reg $p 'NtpServer' 'String' 'time.windows.com,0x9')); $t = 'Windows time from time.windows.com'; $ben = 'A wrong clock breaks secure sites, sign-in and games.'
+        }
+        'visual' { $items = @(Get-VisualItems); $t = 'Visual settings back to the Windows defaults'; $ben = 'Brings back animations, transparency and smooth fonts.'; $side = 'Sign out to see every change. Your own appearance choices are replaced.' }
+        default { Deny 50 'Unknown repair'; return }
+    }
+    if (-not $items.Count) { Finish 11 'Nothing is disabled or blocked here'; return }
+    $risk = if ($man) { 'HIGH' } else { 'LOW' }
+    Show-Plan (New-Plan 'REPAIR' $t $risk $false $items $ben $(if ($man) { 'This PC belongs to a domain: company policies can be overridden. ' + $side } else { $side }))
+}
+# Actions with no saved state: each one runs alone, after its own question.
+function Invoke-RepairAction([string]$What) {
+    if (-not $script:Mock) { Assert-RealWrite }
+    $code = 20; $txt = ''
+    switch ($What) {
+        'time-sync' {
+            if ($script:Mock) { $code = 0; break }
+            try { Start-Service W32Time -ErrorAction Stop } catch { $txt = 'The Windows Time service did not start'; break }
+            $null = & "$env:SystemRoot\System32\w32tm.exe" /resync /force 2>&1
+            if ($LASTEXITCODE -eq 0) { $code = 0; $txt = 'Clock synchronized' } else { $txt = 'The time server did not answer. Check the internet connection' }
+        }
+        'update-cache' {
+            # Renamed, not deleted, so the old folder can be put back by hand.
+            if ($script:Mock) { $code = 0; break }
+            if ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')) { $code = 12; $txt = 'An update is waiting for a restart. Restart Windows first'; break }
+            $src = Join-Path $env:SystemRoot 'SoftwareDistribution'; $dst = $src + '.dex_' + (Get-Date -Format 'yyyyMMdd_HHmmss')
+            if (-not [IO.Directory]::Exists($src)) { $code = 11; break }
+            $was = @(foreach ($n in 'wuauserv', 'BITS', 'DoSvc') { if ((Get-Service $n -ErrorAction SilentlyContinue).Status -eq 'Running') { $n } })
+            try { foreach ($n in $was) { Stop-Service $n -Force -ErrorAction Stop -WarningAction SilentlyContinue }; [IO.Directory]::Move($src, $dst); $code = 0; $txt = 'The old folder was kept as ' + (Split-Path $dst -Leaf) + '. Update history starts empty' } catch { $txt = 'The folder is in use. Restart Windows and try again' }
+            foreach ($n in $was) { try { Start-Service $n -ErrorAction Stop } catch { $txt += '. ' + $n + ' did not start again'; if ($code -eq 0) { $code = 21 } } }
+        }
+        'explorer-restart' {
+            if ($script:Mock) { $code = 0; break }
+            $me = (Get-Process -Id $PID).SessionId
+            Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $me } | Stop-Process -Force
+            for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 250; if (Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $me }) { $code = 0; break } }
+            if ($code) { Start-Process explorer.exe; $code = 0 }
+            $txt = 'The taskbar and desktop were reloaded'
+        }
+        'store-reset' {
+            if ($script:Mock) { $code = 0; break }
+            $p = Join-Path $env:SystemRoot 'System32\wsreset.exe'
+            if (-not [IO.File]::Exists($p)) { $code = 12; $txt = 'This Windows edition has no Store'; break }
+            Start-Process $p; $code = 0; $txt = 'The Store opens when the cleanup ends'
+        }
+        default { Finish 50; return }
+    }
+    Finish $code $txt
+    Add-History 'REPAIR' $What $code '' $txt
+}
+
+# ---- verbs --------------------------------------------------------------------
+function Invoke-Verb([string]$Verb) {
+    switch ($Verb) {
+        'queue-check' { Invoke-QueueCheck }
+        'queue-apply' { Invoke-QueueApply }
+        'snapshot' { Invoke-Snapshot }
+        'seal' { Invoke-Seal }
+        'restore' { Invoke-Restore }
+        'plan-apply' { Invoke-PlanApply }
+        'rollback' { Invoke-RollbackLast }
+        'changes' { Show-Changes $Arg1 }
+        'undo' { Invoke-Undo $Arg1 ($Arg2 -eq 'force') }
+        'undo-all' { Invoke-UndoAll $Arg1 }
+        'history' { Show-History $Arg1 }
+        'devices' { Show-Devices }
+        'device-plan' { New-DevicePlan $Arg1 }
+        'svc-cats' { Show-ServiceSummary }
+        'svc-list' { Show-ServiceList $Arg1 }
+        'svc-info' { Show-ServiceDetail $Arg1 }
+        'svc-plan' { New-ServicePlan $Arg1 $Arg2 }
+        'proc-list' { Show-Processes }
+        'proc-end' { Stop-ListedProcess $Arg1 }
+        'net-list' { Show-Adapters }
+        'net-use' { Use-Adapter $Arg1 }
+        'net-props' { Show-AdapterProps }
+        'net-values' { Show-PropValues $Arg1 }
+        'net-plan' { New-NetPlan $Arg1 }
+        'net-preset' { New-NetPreset $Arg1 }
+        'net-power' { New-NetPowerPlan $Arg1 }
+        'irq-list' { Show-IrqDevices }
+        'irq-info' { Show-IrqDetail $Arg1 }
+        'irq-plan' { New-IrqPlan $Arg1 $Arg2 $Arg3 }
+        'gpu-status' { Show-GpuStatus }
+        'gpu-plan' { New-GpuPlan $Arg1 }
+        'usb-plan' { New-UsbPlan }
+        'audio-status' { Show-AudioStatus }
+        'audio-power' { New-AudioPower }
+        'audio-ends' { Show-Endpoints }
+        'audio-fx' { New-EffectPlan $Arg1 }
+        'audio-duck' { New-DuckingPlan }
+        'audio-svc' { Show-AudioServices }
+        'audio-clean' { New-AudioClean }
+        'drv-summary' { Show-DriverSummary }
+        'drv-list' { Show-DriverList $Arg1 }
+        'drv-export' { Export-Drivers }
+        'perf-run' { Invoke-PerfRun $Arg1 $Arg2 $Arg3 }
+        'perf-compare' { Compare-PerfRuns $Arg1 }
+        'perf-export' { Export-PerfRun $Arg1 }
+        'perf-admin' { Show-AdminDiag }
+        'game-use' { Use-Game $Arg1 }
+        'game-custom' { Use-CustomGame $Arg1 }
+        'game-show' { Show-Game }
+        'game-plan' { New-GamePlan $Arg1 }
+        'game-tips' { Show-GameTips }
+        'start-list' { Show-Startup }
+        'start-plan' { New-StartupPlan $Arg1 }
+        'dns-list' { Show-DnsAdapters }
+        'dns-plan' { New-DnsPlan $Arg1 $Arg2 }
+        'dns-quick' { Invoke-DnsQuick }
+        'hosts-show' { Show-Hosts }
+        'hosts-plan' { New-HostsPlan $Arg1 $Arg2 }
+        'shader-list' { Show-Shaders }
+        'shader-clean' { Clear-Shader $Arg1 }
+        'repair-show' { Show-Repair $Arg1 }
+        'repair-plan' { New-RepairPlan $Arg1 }
+        'repair-run' { Invoke-RepairAction $Arg1 }
+        default { Finish 50 ('Unknown engine action ' + $Verb) }
+    }
+}
+if ($env:DEX_VERB) {
+    try { Initialize-Mock; Invoke-Verb ([string]$env:DEX_VERB) } catch {
+        Finish 20 ([string]$_.Exception.Message)
+        if ($env:DEX_DEBUG) { Say $_.ScriptStackTrace }
+    }
+}
+
+#DEX-ENGINE-TESTS
+
+# Shows a plan, applies it and undoes it, all on simulated state.
+function Run-Plan([scriptblock]$Make) {
+    Quiet { & $Make }; $script:PlanRc = $script:RC; $script:PlanOut = $script:Out; $script:ApplyRc = -1
+    if ($script:PlanRc -in 40, 41) { Quiet { Invoke-PlanApply }; $script:ApplyRc = $script:RC }
+}
+function Undo-Last { Quiet { $script:r1 = Restore-Snapshot (Last-Snap) }; return $script:r1.code }
+function Copy-State { $o = @{}; foreach ($k in $script:Mock.state.Keys) { $v = $script:Mock.state[$k]; $o[$k] = [string]$v.s + '/' + $v.k + '/' + (@($v.d) -join ',') }; return (($o.Keys | Sort-Object | ForEach-Object { $_ + '=' + $o[$_] }) -join "`n") }
+function Test-Modules {
+    $env:DEX_PROTECTED_SVCS = 'RpcSs;Audiosrv;WinDefend;Dhcp;' + ((1..30 | ForEach-Object { 'Core' + $_ }) -join ';')
+    $keepBuild = $script:Build
+
+    # Auditor: protected and unreviewed services are never changed.
+    $mk = { param($n, $co, $st, $by) [pscustomobject]@{ name = $n; display = $n; desc = 'x'; state = $st; mode = 'Automatic'; company = $co; path = ''; needs = @(); usedby = @($by); shared = $false; mem = 5; cpu = 1 } }
+    $inv = @{ services = @((& $mk 'WinDefend' 'Microsoft Corporation' 'Running'), (& $mk 'OddWinSvc' 'Microsoft Corporation' 'Running'), (& $mk 'DiagTrack' 'Microsoft Corporation' 'Running'), (& $mk 'AcmeUpd' 'Acme' 'Stopped'), (& $mk 'MapsBroker' 'Microsoft Corporation' 'Stopped' 'RpcSs')) }
+    Reset-Test @{ 'svc||diagtrack' = (New-State 'present' 'Start' 'Automatic' 'Running'); 'svc||windefend' = (New-State 'present' 'Start' 'Automatic' 'Running') } $inv
+    $before = Copy-State
+    Quiet { Show-ServiceSummary }
+    $cats = @(Get-SvcCatList | ForEach-Object { $_.key })
+    Check 'security service is in the protected category' ((Get-SvcCategory $inv.services[0]).key -eq 'locked')
+    Check 'unknown Windows service is view only' ((Get-SvcCategory $inv.services[1]).key -eq 'windows')
+    Check 'third-party service is HIGH risk' ((Get-SvcCategory $inv.services[3]).risk -eq 'HIGH')
+    Quiet { Show-ServiceList ([string](1 + [array]::IndexOf($cats, 'locked'))) }
+    Run-Plan { New-ServicePlan '1' 'Disabled' }
+    Check 'protected service is refused' ($script:PlanRc -eq 12)
+    Quiet { Show-ServiceList ([string](1 + [array]::IndexOf($cats, 'windows'))) }
+    Run-Plan { New-ServicePlan '1' 'Disabled' }
+    Check 'unreviewed Windows service is refused' ($script:PlanRc -eq 12)
+    Quiet { Show-ServiceList ([string](1 + [array]::IndexOf($cats, 'optional'))) }
+    Run-Plan { New-ServicePlan '1' 'Disabled' }
+    Check 'service needed by a protected one is refused' ($script:PlanRc -eq 12)
+    Quiet { Show-ServiceList ([string](1 + [array]::IndexOf($cats, 'telemetry'))) }
+    Run-Plan { New-ServicePlan '1' 'Disabled' }
+    Check 'telemetry service is disabled' ($script:ApplyRc -eq 0 -and (St 'svc||diagtrack').d -eq 'Disabled')
+    Check 'service undo returns the exact start type' ((Undo-Last) -eq 30 -and (St 'svc||diagtrack').d -eq 'Automatic')
+    foreach ($bad in '0', '99', '-1', 'a', '1;2', '') { Quiet { New-ServicePlan $bad 'Disabled' }; Check ('service number "' + $bad + '" is refused') ($script:RC -eq 50) }
+    $script:Mock.inv['processes'] = @([pscustomobject]@{ name = 'lsass'; id = 4; start = '1'; company = ''; mem = 9; window = $false }, [pscustomobject]@{ name = 'vgtray'; id = 5; start = '1'; company = 'Riot'; mem = 9; window = $false }, [pscustomobject]@{ name = 'acme'; id = 6; start = '1'; company = 'Acme'; mem = 9; window = $false })
+    Quiet { Show-Processes }
+    Check 'system and anticheat processes are not offered' ($script:Out -match 'acme' -and $script:Out -notmatch 'lsass|vgtray')
+    Quiet { Stop-ListedProcess '1' }
+    Check 'eligible process is ended' ($script:RC -eq 0 -and @($script:Mock.inv['processes']).Count -eq 2)
+
+    # Network: only values that this driver offers, one adapter at a time.
+    $sub = $NetClass + '\0001'; $g = '{11111111-1111-1111-1111-111111111111}'
+    $pr = { param($k, $v, $d, $ok) [pscustomobject]@{ key = $k; name = $k.TrimStart('*'); value = $v; show = $v; def = $d; valid = @($ok); texts = @($ok); min = ''; max = ''; step = '' } }
+    $num = [pscustomobject]@{ key = 'RxBuf'; name = 'RxBuf'; value = '512'; show = '512'; def = '256'; valid = @(); texts = @(); min = '64'; max = '1024'; step = '64' }
+    $nic = [pscustomobject]@{ name = 'LAN'; desc = 'Test NIC'; guid = $g; sub = '0001'; state = 'Up'; speed = '1 Gbps'; wifi = $false; driver = '1'; date = ''; maker = '' }
+    $wl = [pscustomobject]@{ name = 'WLAN'; desc = 'Test WiFi'; guid = '{2}'; sub = '0002'; state = 'Up'; speed = ''; wifi = $true; driver = '1'; date = ''; maker = '' }
+    $kIm = ('reg|' + $sub + '|*InterruptModeration').ToLowerInvariant()
+    Reset-Test @{ $kIm = (New-State 'present' 'String' '1') } @{ adapters = @($nic, $wl); ('props:' + $g) = @((& $pr '*InterruptModeration' '1' '1' @('0', '1')), $num); 'props:{2}' = @() }
+    $before = Copy-State
+    Quiet { Show-Adapters; Use-Adapter '1'; Show-AdapterProps }
+    Run-Plan { New-NetPreset 'latency' }
+    Check 'preset skips properties the driver lacks' ($script:PlanRc -eq 41 -and $script:PlanOut -match 'skipped' -and $script:Mock.state.Count -eq 1)
+    Check 'preset writes the offered property' ($script:ApplyRc -eq 0 -and (St $kIm).d -eq '0')
+    $null = Undo-Last
+    Check 'adapter undo is exact' ((Copy-State) -eq $before)
+    Quiet { Show-PropValues '2' }
+    foreach ($bad in '63', '65', '2048', 'x', '0x40') { Quiet { New-NetPlan $bad }; Check ('driver range refuses ' + $bad) ($script:RC -eq 50) }
+    Quiet { New-NetPlan '128' }
+    Check 'driver range accepts a valid step' ($script:RC -eq 40)
+    Quiet { Use-Adapter '2' }; Quiet { New-NetPreset 'latency' }
+    Check 'Wi-Fi does not get the Ethernet preset' ($script:RC -eq 12)
+
+    # Interrupts: one device, storage read-only, exact undo of absent values.
+    $irq = @([pscustomobject]@{ id = 'PCI\VEN_1&DEV_1\1'; name = 'A GPU'; cls = 'Display'; sup = 3; max = 1 }, [pscustomobject]@{ id = 'PCI\VEN_2&DEV_2\1'; name = 'B Disk'; cls = 'HDC'; sup = 7; max = 8 }, [pscustomobject]@{ id = 'PCI\VEN_3&DEV_3\1'; name = 'C NIC'; cls = 'Net'; sup = 1; max = 0 })
+    Reset-Test @{} @{ irq = $irq; cores = @('0|3|0', '0|12|0', '1|16|0') }
+    Quiet { Show-IrqDevices }
+    Check 'hybrid CPU is recognized' ($script:Out -match 'hybrid')
+    Run-Plan { New-IrqPlan '1' 'aff-core' '1' }
+    $kA = 'reg|hklm\system\currentcontrolset\enum\pci\ven_1&dev_1\1\device parameters\interrupt management\affinity policy|'
+    Check 'core choice uses the first thread of that core' ($script:PlanRc -eq 41 -and (St ($kA + 'assignmentsetoverride')).d -eq '0400000000000000')
+    Check 'only the chosen device is written' (@($script:Mock.state.Keys | Where-Object { $_ -notmatch 'ven_1&dev_1' }).Count -eq 0)
+    $null = Undo-Last
+    Check 'interrupt undo removes values that did not exist' (@($script:Mock.state.Values | Where-Object { $_ -and $_.s -eq 'present' }).Count -eq 0)
+    Quiet { New-IrqPlan '1' 'aff-core' '3' }; Check 'core outside the CPU is refused' ($script:RC -eq 50)
+    $di = 1 + [array]::IndexOf(@($irq | Sort-Object cls, name | ForEach-Object { $_.cls }), 'HDC')
+    Quiet { New-IrqPlan ([string]$di) 'msi-on' }; Check 'storage controller is read-only' ($script:RC -eq 12)
+    $ni = 1 + [array]::IndexOf(@($irq | Sort-Object cls, name | ForEach-Object { $_.cls }), 'Net')
+    Quiet { New-IrqPlan ([string]$ni) 'msi-on' }; Check 'MSI is refused without device support' ($script:RC -eq 12)
+
+    # GPU: vendors never mix, exact undo, Windows build rules.
+    $amd = [pscustomobject]@{ sub = '0000'; name = 'Radeon'; version = '1'; date = ''; match = 'PCI\VEN_1002&DEV_1' }; $nv = [pscustomobject]@{ sub = '0001'; name = 'GeForce'; version = '1'; date = ''; match = 'PCI\VEN_10DE&DEV_1' }
+    Reset-Test @{} @{ gpus = @($amd) }
+    Quiet { New-GpuPlan 'nv-max' }; Check 'NVIDIA change is refused on AMD' ($script:RC -eq 12)
+    Quiet { New-GpuPlan 'amd-ulps' }; Check 'ULPS is refused when the driver lacks it' ($script:RC -eq 12)
+    $script:Mock.inv['gpus'] = @($amd, $nv)
+    Run-Plan { New-GpuPlan 'nv-max' }
+    Check 'NVIDIA change never writes to the AMD key' ($script:ApplyRc -eq 10 -and @($script:Mock.state.Keys | Where-Object { $_ -match '\\0000\|' }).Count -eq 0)
+    Check 'watchdog and memory protection are not touched' (@($script:Mock.state.Keys | Where-Object { $_ -match 'rmwatchdogtimeout|iommu' }).Count -eq 0)
+    $null = Undo-Last; Check 'NVIDIA undo leaves nothing behind' (@($script:Mock.state.Values | Where-Object { $_ -and $_.s -eq 'present' }).Count -eq 0)
+    $script:Mock.inv['portable'] = '1'; Quiet { New-GpuPlan 'nv-max' }; Check 'NVIDIA power change is refused on laptops' ($script:RC -eq 12)
+    $kMpo = 'reg|hklm\software\microsoft\windows\dwm|overlaytestmode'
+    Reset-Test @{ $kMpo = (New-State 'present' 'DWord' '3') }
+    Run-Plan { New-GpuPlan 'mpo-off' }
+    Check 'MPO is experimental and asks for a restart' ($script:PlanRc -eq 41 -and $script:ApplyRc -eq 10 -and (St $kMpo).d -eq '5')
+    Check 'MPO undo keeps a value that was there before' ((Undo-Last) -eq 31 -and (St $kMpo).d -eq '3')
+    $kDx = 'reg|hkcu\software\microsoft\directx\usergpupreferences|directxuserglobalsettings'
+    Reset-Test @{ $kDx = (New-State 'present' 'String' 'VRROptimizeEnable=1;SwapEffectUpgradeEnable=0;') }
+    $script:Build = 22631; Run-Plan { New-GpuPlan 'windowed-on' }
+    Check 'other DirectX settings in the same value are kept' ((St $kDx).d -eq 'VRROptimizeEnable=1;SwapEffectUpgradeEnable=1;')
+    Run-Plan { New-GpuPlan 'windowed-on' }; Check 'already set is reported' ($script:PlanRc -eq 11)
+    $script:Build = 19045; Quiet { New-GpuPlan 'windowed-off' }; Check 'Windows 11 option is refused on Windows 10' ($script:RC -eq 12)
+    $script:Build = $keepBuild
+    $env:DEX_CAP_HAGS = '0'; Quiet { New-GpuPlan 'hags-on' }; Check 'GPU scheduling is refused on old builds' ($script:RC -eq 12); $env:DEX_CAP_HAGS = '1'
+
+    # Audio and USB.
+    $ep = @([pscustomobject]@{ flow = 'Render'; id = '{a}'; name = 'Speakers'; dev = 'X'; fx = $true }, [pscustomobject]@{ flow = 'Render'; id = '{b}'; name = 'HDMI'; dev = 'Y'; fx = $false })
+    Reset-Test @{} @{ endpoints = $ep; audiodev = @() }
+    Quiet { Show-Endpoints }
+    Run-Plan { New-EffectPlan '1' }
+    Check 'effects change only one device' ($script:ApplyRc -eq 0 -and @($script:Mock.state.Keys | Where-Object { $_ -match '\{b\}' }).Count -eq 0)
+    Quiet { New-EffectPlan '2' }; Check 'device without effects is refused' ($script:RC -eq 12)
+    Quiet { New-AudioPower }; Check 'audio timer is refused when not published' ($script:RC -eq 12)
+    $u = 'reg|hklm\system\currentcontrolset\enum\usb\vid_1\1\device parameters|'
+    Reset-Test @{ ($u + 'selectivesuspendenabled') = (New-State 'present' 'Binary' '01'); ($u + 'allowidleirpind3') = (New-State 'present' 'DWord' '1'); ($u + 'selectivesuspendon') = (New-State 'present' 'DWord' '0') } @{ usb = @([pscustomobject]@{ id = 'USB\VID_1\1'; name = 'Mouse' }) }
+    Run-Plan { New-UsbPlan }
+    Check 'USB values keep their own type' ((St ($u + 'selectivesuspendenabled')).k -eq 'Binary' -and (St ($u + 'selectivesuspendenabled')).d -eq '00' -and (St ($u + 'allowidleirpind3')).d -eq '0')
+    Check 'USB does not create missing values' ($null -eq (St ($u + 'enableselectivesuspend')))
+
+    # Startup: on/off record, never a deletion.
+    $ap = 'HKCU\' + $ApprovedBase + 'Run'; $kR = ('reg|' + $ap + '|Acme').ToLowerInvariant()
+    $su = @([pscustomobject]@{ t = 'reg'; p = $ap; n = 'Acme'; name = 'Acme'; from = 'A'; cmd = 'C:\a.exe' }, [pscustomobject]@{ t = 'reg'; p = $ap; n = 'SecurityHealth'; name = 'SecurityHealth'; from = 'B'; cmd = '' })
+    Reset-Test @{} @{ startup = $su }
+    Quiet { Show-Startup }
+    Run-Plan { New-StartupPlan '1' }
+    Check 'startup entry is switched off' ($script:ApplyRc -eq 0 -and (St $kR).d -like '03*' -and -not (Test-StartupOn $su[0]))
+    Run-Plan { New-StartupPlan '1' }
+    Check 'startup entry is switched on again' ($script:ApplyRc -eq 0 -and (Test-StartupOn $su[0]))
+    Quiet { New-StartupPlan '2' }; Check 'Windows Security entry is protected' ($script:RC -eq 12)
+    Quiet { Show-History 'STARTUP' }; Check 'startup history lists the changes' ($script:Out -match 'Acme')
+
+    # DNS and hosts.
+    Reset-Test @{} @{ adapters = @($nic) }
+    Quiet { Show-DnsAdapters; Use-Adapter '1' }
+    foreach ($bad in '1.1.1', '300.1.1.1', 'dns.google', '1.1.1.1 & calc', '1.1.1.1,8.8.8.8,9.9.9.9', '') { Quiet { New-DnsPlan 'custom' $bad }; Check ('DNS address "' + $bad + '" is refused') ($script:RC -eq 50) }
+    $kD = ('dns|' + $g + '|4').ToLowerInvariant()
+    Run-Plan { New-DnsPlan 'custom' '10.0.0.1, 10.0.0.2' }
+    Check 'own DNS servers are applied' ($script:ApplyRc -eq 0 -and (St $kD).d -eq '10.0.0.1,10.0.0.2')
+    $null = Undo-Last; Check 'DNS undo returns to automatic' ($null -eq (St $kD) -or (St $kD).s -eq 'absent')
+    $script:Mock.inv['domain'] = '1'; Quiet { New-DnsPlan '1' }; Check 'DNS on a domain PC is HIGH risk' ($script:RC -eq 41)
+    Quiet { Invoke-DnsQuick }; Check 'quick DNS is refused on a domain PC' ($script:RC -eq 12)
+    foreach ($bad in 'windowsupdate.com', 'login.live.com', 'ctldl.windowsupdate.com', 'ocsp.digicert.com', 'github.com', 'receita.fazenda.gov.br', 'www.google.com.br') { Quiet { New-HostsPlan 'add' $bad }; Check ('essential domain ' + $bad + ' is refused') ($script:RC -eq 12) }
+    foreach ($bad in 'localhost', 'a b.com', '1.2.3.4', "a.com`n0.0.0.0 b.com", '-x.com', '') { Quiet { New-HostsPlan 'add' $bad }; Check ('hosts text "' + ($bad -replace "`n", ' ') + '" is refused') ($script:RC -in 12, 50) }
+    Run-Plan { New-HostsPlan 'add' 'https://Ads.Example.com/x' }
+    Check 'hosts entry is added' ($script:ApplyRc -eq 0 -and @((St 'hosts||').d) -contains '0.0.0.0 ads.example.com')
+    Quiet { Show-Hosts }; Run-Plan { New-HostsPlan 'remove' '1' }
+    Check 'hosts entry is removed' ($script:ApplyRc -eq 0 -and @(Get-DexHosts).Count -eq 0)
+
+    # Shader cache: listed folders only, links are not followed.
+    $sc = Join-Path $TestRoot 'cache'; $out = Join-Path $TestRoot 'outside'
+    Reset-Test @{} @{ shader = @([pscustomobject]@{ name = 'Test'; run = ''; dirs = @($sc) }, [pscustomobject]@{ name = 'Steam'; run = 'steam'; dirs = @($sc) }); running = @('steam') }
+    foreach ($d in $sc, $out) { [void][IO.Directory]::CreateDirectory($d); [IO.File]::WriteAllText((Join-Path $d 'f.bin'), 'data') }
+    $null = New-Item -ItemType Junction -Path (Join-Path $sc 'link') -Target $out
+    Quiet { Show-Shaders }
+    Quiet { Clear-Shader '2' }; Check 'Steam cache is refused while Steam runs' ($script:RC -eq 12 -and [IO.File]::Exists((Join-Path $sc 'f.bin')))
+    Quiet { Clear-Shader '1' }
+    Check 'shader cache is cleaned' ($script:RC -eq 0 -and -not [IO.File]::Exists((Join-Path $sc 'f.bin')))
+    Check 'files behind a junction are kept' ([IO.File]::Exists((Join-Path $out 'f.bin')))
+    [IO.Directory]::Delete((Join-Path $sc 'link'))
+
+    # Games.
+    $cs = 'C:\G\cs2.exe'; $mc = 'C:\G\javaw.exe'
+    $kL = ('reg|' + $Layers + '|' + $cs).ToLowerInvariant()
+    Reset-Test @{ $kL = (New-State 'present' 'String' '~ HIGHDPIAWARE') } @{ 'game:cs2' = $cs; 'game:minecraft' = $mc; gpus = @($amd) }
+    Quiet { Use-Game 'valorant' }; Check 'missing game is reported' ($script:RC -eq 12)
+    Quiet { Use-Game 'cs2' }
+    Quiet { New-GamePlan 'priority' }; Check 'priority is refused for an anticheat game' ($script:RC -eq 12)
+    Run-Plan { New-GamePlan 'fso' }
+    Check 'other compatibility flags are kept' ((St $kL).d -match 'HIGHDPIAWARE' -and (St $kL).d -match $FsoFlag)
+    Check 'compatibility undo is exact' ((Undo-Last) -eq 30 -and (St $kL).d -eq '~ HIGHDPIAWARE')
+    $of = Join-Path $env:APPDATA '.minecraft\options.txt'; $kF = ('file|' + $of + '|').ToLowerInvariant(); $src = "graphicsMode:2`r`nkey_x:key.a`r`nparticles:0`r`n"
+    $script:Mock.state[$kF] = New-State 'present' 'File' ([Convert]::ToBase64String($Latin.GetBytes($src)))
+    Quiet { Use-Game 'minecraft' }; Run-Plan { New-GamePlan 'preset' }
+    Check 'Minecraft preset changes only known keys' ($Latin.GetString([Convert]::FromBase64String((St $kF).d)) -eq "graphicsMode:0`r`nkey_x:key.a`r`nparticles:1`r`n")
+    $null = Undo-Last; Check 'Minecraft file is restored byte by byte' ($Latin.GetString([Convert]::FromBase64String((St $kF).d)) -eq $src)
+    $script:Mock.inv['running'] = @('javaw'); Quiet { New-GamePlan 'preset' }; Check 'preset waits for the game to close' ($script:RC -eq 12)
+    foreach ($bad in 'notepad.exe', 'C:\x.dll', 'C:\Windows\System32\cmd.exe', '') { Quiet { Use-CustomGame $bad }; Check ('program "' + $bad + '" is refused') ($script:RC -in 12, 50) }
+
+    # Repair: only what is broken.
+    $kW = 'svc||wuauserv'; $kN = ('reg|' + $WuPol + '\AU|NoAutoUpdate').ToLowerInvariant()
+    Reset-Test @{ $kW = (New-State 'present' 'Start' 'Disabled' 'Stopped'); 'svc||bits' = (New-State 'present' 'Start' 'Manual' 'Stopped'); $kN = (New-State 'present' 'DWord' '1') }
+    Run-Plan { New-RepairPlan 'update' }
+    Check 'update repair enables the service and removes the policy' ((St $kW).d -eq 'Manual' -and ($null -eq (St $kN) -or (St $kN).s -eq 'absent'))
+    Check 'healthy service is left alone' ((St 'svc||bits').d -eq 'Manual' -and $script:PlanOut -notmatch 'BITS')
+    Run-Plan { New-RepairPlan 'update' }; Check 'second repair finds nothing' ($script:PlanRc -eq 11)
+    $script:Mock.inv['domain'] = '1'; Quiet { New-RepairPlan 'time' }; Check 'domain clock is not changed' ($script:RC -eq 12)
+
+    # Optional Windows features changed by an older routine.
+    Reset-Test @{ 'feat||hypothetical' = (New-State 'present' 'Feature' 'Disabled') }
+    Quiet { $script:Arg1 = 'Feature'; $script:Arg2 = 'FEAT:Hypothetical'; $script:Arg3 = 'FEATURES'; Invoke-Snapshot }
+    Check 'feature state is captured' ($script:RC -eq 0)
+    $script:Mock.state['feat||hypothetical'] = New-State 'present' 'Feature' 'Enabled'
+    Quiet { Invoke-Verb 'seal' }
+    Check 'feature undo disables it again' ((Undo-Last) -in 30, 31 -and (St 'feat||hypothetical').d -eq 'Disabled')
+    $script:Arg1 = ''; $script:Arg2 = ''; $script:Arg3 = ''
+
+    # No older routine may write around the protected service list.
+    $txt = [IO.File]::ReadAllText($env:DEX_SELF); $txt = $txt.Substring(0, $txt.IndexOf('#DEX-ENGINE-' + 'BEGIN', [StringComparison]::Ordinal))
+    $prot = @([regex]::Matches($txt, 'set "DEX_PROTECTED_SVCS=(?:%DEX_PROTECTED_SVCS%)?([^"]*)"') | ForEach-Object { $_.Groups[1].Value -split ';' } | Where-Object { $_ })
+    $hit = @([regex]::Matches($txt, '(?i)\\Services\\([^"\\\r\n]+)"\s+/v\s+"?Start"?\s[^\r\n]*?/d\s+"?4|\bsc(?:\.exe)?\s+config\s+"?([^"\s]+)"?\s+start=\s*disabled') | ForEach-Object { $_.Groups[1].Value + $_.Groups[2].Value } | Where-Object { $prot -contains $_ })
+    Check ('no routine disables a protected service directly ' + ($hit -join ',')) ($prot.Count -gt 50 -and $hit.Count -eq 0)
+
+    # Measurements.
+    $s = 1..20 | ForEach-Object { [pscustomobject]@{ cpu = $_; dpc = 0.5; isr = 0.1; dpcs = 1000; ints = 9000; ctx = 5000; queue = 0; freemb = 4000; disk = 1 } }
+    Check 'statistics are correct' ((Get-Stats ([double[]](1..20))).median -eq 10.5 -and (Get-Stats ([double[]](1..20))).p95 -eq 19 -and (Get-Stats ([double[]]@(3))).avg -eq 3)
+    Check 'small DPC shares are not rounded to zero' ((Get-PerfDelta ([pscustomobject]@{ t = 0; st = 0; idle = 0; dpc = 0; isr = 0; dpcs = 0; ints = 0; ctx = 0 }) ([pscustomobject]@{ t = 1e7; st = 1e7; idle = 9e6; dpc = 25000; isr = 1000; dpcs = 10; ints = 20; ctx = 30; queue = 0; freemb = 1; disk = 0.5 })).dpc -eq 0.25)
+    Reset-Test @{} @{ samples = $s }
+    Quiet { Compare-PerfRuns 'latency' }; Check 'comparison needs both measurements' ($script:RC -eq 50)
+    Quiet { Invoke-PerfRun 'latency' 'before' }; Quiet { Invoke-PerfRun 'latency' 'after' }; Quiet { Compare-PerfRuns 'latency' }
+    Check 'equal measurements are inconclusive' ($script:RC -eq 60 -and $script:Out -match 'inside' -and $script:Out -notmatch 'outside')
+    $script:Mock.inv['samples'] = @($s | Select-Object -First 10); Quiet { Invoke-PerfRun 'latency' 'after' }; Quiet { Compare-PerfRuns 'latency' }
+    Check 'different sample counts are not compared' ($script:RC -eq 12)
+    Check 'report cells cannot run as formulas' (@(Protect-Csv @([pscustomobject]@{ a = '=1+1'; b = '-5' }))[0].a -eq "'=1+1")
+    Quiet { Invoke-Verb 'no-such-verb' }; Check 'unknown engine action is refused' ($script:RC -eq 50)
+}
+# ---- self-tests ----------------------------------------------------------------
+# Runs on simulated state in memory and, for the registry code, on a private hive
+# file loaded with RegLoadAppKey. No machine setting is read or written.
+$T = [pscustomobject]@{ pass = 0; fail = 0 }
+function Check([string]$Name, [bool]$Ok) {
+    if ($Ok) { $T.pass++ } else { $T.fail++; [Console]::WriteLine('  FAIL: ' + $Name) }
+}
+$TestRoot = Join-Path ([IO.Path]::GetTempPath()) ('DexEngineTest_' + [Guid]::NewGuid().ToString('N'))
+function Reset-Test($State = @{}, $Inv = @{}) {
+    if ([IO.Directory]::Exists($TestRoot)) { [IO.Directory]::Delete($TestRoot, $true) }
+    foreach ($d in 'State', 'Backups', 'Reports') { [void][IO.Directory]::CreateDirectory((Join-Path $TestRoot $d)) }
+    $script:StateDir = Join-Path $TestRoot 'State'; $script:BackupDir = Join-Path $TestRoot 'Backups'; $script:ReportDir = Join-Path $TestRoot 'Reports'
+    $script:Mock = @{ state = @{}; inv = $Inv; failRead = @(); failWrite = @(); ignoreWrite = @(); failSave = $false }
+    foreach ($k in $State.Keys) { $script:Mock.state[$k] = $State[$k] }
+    $script:HiveKey = $null; $script:RC = -1; $script:MockFile = ''
+    $env:DEX_QUEUE = Join-Path $script:StateDir 'pending.queue'
+    $env:DEX_CAP_HAGS = '1'; $env:DEX_SELECTED_PROFILE = 'Test'; $env:DEX_LOG = ''
+}
+function Use-Queue([string[]]$Codes) { [IO.File]::WriteAllLines($env:DEX_QUEUE, [string[]](@('# test') + $Codes)) }
+function Quiet([scriptblock]$Code) {
+    $old = [Console]::Out; $w = New-Object IO.StringWriter; [Console]::SetOut($w)
+    try { & $Code } finally { [Console]::SetOut($old) }
+    $script:Out = $w.ToString()
+}
+function Last-Snap { $f = Join-Path $script:StateDir 'latest_snapshot.txt'; if ([IO.File]::Exists($f)) { return [IO.File]::ReadAllText($f).Trim() }; return '' }
+function St([string]$Key) { return $script:Mock.state[$Key.ToLowerInvariant()] }
+$oldEnv = @{}
+foreach ($n in 'DEX_QUEUE', 'DEX_CAP_HAGS', 'DEX_SELECTED_PROFILE', 'DEX_LOG', 'DEX_RESTORE_PATH', 'DEX_PROTECTED_SVCS', 'DEX_TEST_HOSTS', 'DEX_TEST_ROOT') { $oldEnv[$n] = [Environment]::GetEnvironmentVariable($n) }
+$env:DEX_TEST_ROOT = $TestRoot
+$kHags = 'reg|hklm\system\currentcontrolset\control\graphicsdrivers|hwschmode'
+$kAds = 'reg|hkcu\software\microsoft\windows\currentversion\advertisinginfo|enabled'
+$kVfx = 'reg|hkcu\software\microsoft\windows\currentversion\explorer\visualeffects|visualfxsetting'
+$kAct = 'reg|hklm\software\policies\microsoft\windows\system|'
+try {
+    # Queue: value that did not exist, value that existed, restart state, undo.
+    Reset-Test @{ $kVfx = (New-State 'present' 'DWord' '3') }
+    Use-Queue 'HAGS_ON', 'VFX_PERF', 'VFX_PERF'
+    Quiet { Invoke-QueueApply }
+    Check 'queue reports a pending restart' ($script:RC -eq 10)
+    Check 'queue wrote the new value' ((St $kHags).d -eq '2')
+    $dir = Last-Snap
+    $doc = Open-Snapshot $dir
+    Check 'duplicate queue entries are applied once' (@($doc.items).Count -eq 2)
+    Check 'snapshot records an absent value as absent' (@($doc.items | Where-Object { $_.n -eq 'HwSchMode' })[0].before.s -eq 'absent')
+    Check 'snapshot records type and content' ((@($doc.items | Where-Object { $_.n -eq 'VisualFXSetting' })[0].before.k -eq 'DWord') -and (@($doc.items | Where-Object { $_.n -eq 'VisualFXSetting' })[0].before.d -eq '3'))
+    Quiet { $script:r1 = Restore-Snapshot $dir }
+    Check 'restore removes a value that did not exist' ($null -eq (St $kHags))
+    Check 'restore puts back the previous value' ((St $kVfx).d -eq '3')
+    Check 'restore is reported as restored, restart pending' ($script:r1.code -eq 31)
+
+    # Snapshot cannot be written: nothing may change.
+    Reset-Test; $script:Mock.failSave = $true
+    Use-Queue 'ADS_OFF', 'VFX_PERF'
+    Quiet { Invoke-QueueApply }
+    Check 'snapshot write failure blocks the queue' ($script:RC -eq 20 -and $null -eq (St $kAds) -and $null -eq (St $kVfx))
+    Check 'blocked queue reports zero applied' ([IO.File]::ReadAllText((Join-Path $script:StateDir 'queue_result.txt')).StartsWith('0 0 2'))
+
+    # One component cannot be captured: only that action is blocked.
+    Reset-Test; $script:Mock.failRead = @('*advertisinginfo*')
+    Use-Queue 'ADS_OFF', 'VFX_PERF'
+    Quiet { Invoke-QueueApply }
+    Check 'unreadable component blocks its own action' ($null -eq (St $kAds) -and (St $kVfx).d -eq '2')
+    Check 'queue with one blocked action is partial' ($script:RC -eq 21)
+    Check 'blocked action names the backup' ($script:Out -match 'backup failed')
+
+    # Command accepted but the value did not change; hard write failure.
+    Reset-Test; $script:Mock.ignoreWrite = @('*hwschmode')
+    Use-Queue 'HAGS_ON'
+    Quiet { Invoke-QueueApply }
+    Check 'ignored write is a failure, not a success' ($script:RC -eq 20)
+    Check 'failed queue leaves nothing to undo' (@(Get-OpenChanges).Count -eq 0)
+    Reset-Test; $script:Mock.failWrite = @('*publishuseractivities')
+    Use-Queue 'ACTIVITY_OFF'
+    Quiet { Invoke-QueueApply }
+    Check 'partial write inside one action is partial' ($script:RC -eq 21 -and (St ($kAct + 'enableactivityfeed')).d -eq '0')
+    $script:Mock.failWrite = @()
+    Quiet { Invoke-UndoAll '' }
+    Check 'partial change can be rolled back' ($script:RC -eq 30 -and $null -eq (St ($kAct + 'enableactivityfeed')))
+
+    # Already configured, not compatible, invalid queues.
+    Reset-Test @{ $kAds = (New-State 'present' 'DWord' '0') }
+    Use-Queue 'ADS_OFF'
+    Quiet { Invoke-QueueApply }
+    Check 'already configured is detected' ($script:RC -eq 11 -and -not (Last-Snap))
+    Reset-Test; $env:DEX_CAP_HAGS = '0'
+    Use-Queue 'HAGS_ON'
+    Quiet { Invoke-QueueApply }
+    Check 'unsupported action is not compatible' ($script:RC -eq 12 -and $null -eq (St $kHags))
+    Reset-Test @{ 'power||' = (New-State 'present' 'Guid' '381b4222-f694-41f0-9685-ff5bb260df2e') } @{ noPlan = @('8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c') }
+    Use-Queue 'PWR_HIGH'
+    Quiet { Invoke-QueueApply }
+    Check 'missing power plan is not compatible' ($script:RC -eq 12)
+    Reset-Test
+    Use-Queue 'ADS_OFF', 'FORMAT_C'
+    Quiet { Invoke-QueueApply }
+    Check 'unknown action rejects the whole queue' ($script:RC -eq 50 -and $null -eq (St $kAds))
+    Use-Queue 'HAGS_ON', 'HAGS_OFF'
+    Check 'conflicting actions are rejected' ((Read-Queue).error -match 'Conflicting')
+    Use-Queue @()
+    Check 'empty queue is rejected' ((Read-Queue).error -match 'empty')
+
+    # Services: delayed start survives, manual stays manual, missing service.
+    Reset-Test @{ 'svc||wsearch' = (New-State 'present' 'Start' 'AutomaticDelayed' 'Running') }
+    Use-Queue 'SEARCH_OFF'
+    Quiet { Invoke-QueueApply }
+    Check 'service disabled and verified' ($script:RC -eq 0 -and (St 'svc||WSearch').d -eq 'Disabled')
+    Quiet { Invoke-UndoAll '' }
+    Check 'delayed automatic start is restored exactly' ((St 'svc||WSearch').d -eq 'AutomaticDelayed' -and (St 'svc||WSearch').x -eq 'Running')
+    Reset-Test @{ 'svc||wuauserv' = (New-State 'present' 'Start' 'Automatic'); 'svc||bits' = (New-State 'present' 'Start' 'Manual') }
+    Use-Queue 'UPDATES_ON'
+    Quiet { Invoke-QueueApply }
+    Check 'available update service is not downgraded' ($script:RC -eq 11 -and (St 'svc||wuauserv').d -eq 'Automatic')
+    Reset-Test
+    Use-Queue 'SEARCH_OFF'
+    Quiet { Invoke-QueueApply }
+    Check 'missing service is not compatible' ($script:RC -eq 12)
+
+    # Defender exclusions: later additions by others survive a restore.
+    $kEx = 'mp||exclusionpath'
+    $mpOn = @{ $kEx = (New-State 'present' 'List' @('D:\Work', 'C:\Windows\Temp')); 'mp||exclusionprocess' = (New-State 'present' 'List' @()); 'mp||mapsreporting' = (New-State 'present' 'Pref' '2') }
+    foreach ($n in 'disablerealtimemonitoring', 'disablebehaviormonitoring', 'disableblockatfirstseen', 'disableioavprotection', 'disablescriptscanning') { $mpOn['mp||' + $n] = New-State 'present' 'Pref' 'False' }
+    Reset-Test $mpOn
+    Use-Queue 'DEFENDER_ON'
+    Quiet { Invoke-QueueApply }
+    Check 'broad exclusion removed, user exclusion kept' ($script:RC -eq 0 -and (@((St $kEx).d) -join ';') -eq 'D:\Work')
+    $script:Mock.state[$kEx] = New-State 'present' 'List' @('D:\Work', 'E:\Later')
+    Quiet { $script:r1 = Restore-Snapshot (Last-Snap) }
+    Check 'restore merges lists and keeps later additions' (((@((St $kEx).d) | Sort-Object) -join ';') -eq 'C:\Windows\Temp;D:\Work;E:\Later' -and $script:r1.code -eq 30)
+    Check 'exclusion added by Dex is removed on restore' (((Merge-List @('A', 'X') @('A') @('A', 'X')) -join ';') -eq 'A')
+
+    # Drift, restore failure, capture failure inside a manual snapshot.
+    $it = Reg 'HKCU\Software\DexTest' 'V' 'DWord' '5'
+    $kT = 'reg|hkcu\software\dextest|v'
+    Reset-Test @{ $kT = (New-State 'present' 'DWord' '1') }
+    Quiet { $script:r1 = Invoke-Items @($it) 'TEST' 'one value' }
+    $script:Mock.state[$kT] = New-State 'present' 'DWord' '9'
+    Quiet { $script:r2 = Restore-Snapshot $script:r1.dir }
+    Check 'external change is preserved and reported' ($script:r2.code -eq 32 -and (St $kT).d -eq '9')
+    Quiet { $script:r2 = Restore-Snapshot $script:r1.dir '' $true }
+    Check 'forced restore returns the original' ($script:r2.code -eq 30 -and (St $kT).d -eq '1')
+    Quiet { $script:r1 = Invoke-Items @($it) 'TEST' 'one value' }
+    $script:Mock.failWrite = @('*dextest*')
+    Quiet { $script:r2 = Restore-Snapshot $script:r1.dir }
+    Check 'restore failure is reported as failed' ($script:r2.code -eq 33 -and (St $kT).d -eq '5')
+    Reset-Test @{ 'power||' = (New-State 'present' 'Guid' 'aaaaaaaa-0000-0000-0000-000000000000') }
+    $script:Mock.failRead = @('bcd*')
+    $script:Arg1 = 'Manual'; $script:Arg2 = 'POWER+BCD'; $script:Arg3 = 'MANUAL'; $script:Arg4 = ''
+    Quiet { Invoke-Snapshot }
+    Check 'strict snapshot refuses a missing component' ($script:RC -eq 22 -and -not (Last-Snap))
+    $script:Arg4 = 'partial'
+    Quiet { Invoke-Snapshot }
+    Check 'manual snapshot is labelled partial' ($script:RC -eq 21 -and $script:Out -match 'PARTIAL')
+    $script:Mock.state['power||'] = New-State 'present' 'Guid' 'bbbbbbbb-0000-0000-0000-000000000000'
+    Quiet { $script:r2 = Restore-Snapshot (Last-Snap) }
+    Check 'restore of a partial snapshot is partial' ($script:r2.code -eq 32 -and (St 'power||').d -like 'aaaa*')
+    Quiet { $script:r2 = Restore-Snapshot (Last-Snap) 'dns' }
+    Check 'module missing from a snapshot is a failure' ($script:r2.code -eq 33)
+
+    # A damaged snapshot is never used.
+    Reset-Test @{ $kT = (New-State 'present' 'DWord' '1') }
+    Quiet { $script:r1 = Invoke-Items @($it) 'TEST' 'one value' }
+    $f = Join-Path $script:r1.dir 'state.json'
+    [IO.File]::WriteAllText($f, [IO.File]::ReadAllText($f).Replace('"1"', '"7"'))
+    Quiet { $script:r2 = Restore-Snapshot $script:r1.dir }
+    Check 'tampered snapshot is refused' ($script:r2.code -eq 33 -and (St $kT).d -eq '5')
+
+    # Plans: expert level, cancel, selection checks, protected items.
+    Reset-Test @{ 'svc||fax' = (New-State 'present' 'Start' 'Manual'); 'svc||rpcss' = (New-State 'present' 'Start' 'Automatic') } @{ devices = @([pscustomobject]@{ id = 'ACPI\PNP0103\0'; name = 'HPET'; cls = 'System'; maker = 'x'; problem = 0 }, [pscustomobject]@{ id = 'ACPI\PNP0C09\1'; name = 'Embedded controller'; cls = 'System'; maker = 'x'; problem = 0 }) }
+    $env:DEX_PROTECTED_SVCS = 'RpcSs;' + ((1..30 | ForEach-Object { 'Core' + $_ }) -join ';')
+    Quiet { Show-Devices }
+    Check 'only allow-listed devices are offered' (@(Read-Json (Join-Path $script:StateDir 'sel_device.json') | ForEach-Object { $_ }).Count -eq 1)
+    $script:Mock.state['pnp||acpi\pnp0103\0'] = New-State 'present' 'Device' 'Enabled'
+    Quiet { New-DevicePlan '1' }
+    Check 'experimental plan asks for expert confirmation' ($script:RC -eq 41 -and $script:Out -match 'EXPERIMENTAL' -and $script:Out -match 'Side effects')
+    Check 'cancelled plan changes nothing' ((St 'pnp||acpi\pnp0103\0').d -eq 'Enabled')
+    Quiet { Invoke-PlanApply }
+    Check 'confirmed plan is applied and verified' ($script:RC -eq 0 -and (St 'pnp||acpi\pnp0103\0').d -eq 'Disabled')
+    Quiet { Invoke-PlanApply }
+    Check 'a plan is used only once' ($script:RC -eq 50)
+    foreach ($bad in '', '0', '99', '-1', '1;2', 'abc', '99999999999') { Quiet { New-DevicePlan $bad }; Check ('invalid selection refused: ' + $bad) ($script:RC -eq 50) }
+    Quiet { $script:r1 = Invoke-Items @([pscustomobject]@{ t = 'pnp'; p = ''; n = 'ACPI\PNP0C09\1'; want = (New-State 'present' 'Device' 'Disabled') }) 'DEVICE' 'x' }
+    Check 'protected device is refused at write time' ($script:r1.code -eq 12)
+    Quiet { $script:r1 = Invoke-Items @(Svc 'RpcSs' 'Disabled') 'SVC' 'x' }
+    Check 'protected service is refused at write time' ($script:r1.code -eq 12 -and (St 'svc||rpcss').d -eq 'Automatic')
+    Check 'anticheat services are locked' ((Test-SvcLocked 'vgc') -and (Test-SvcLocked 'EasyAntiCheat_EOS') -and -not (Test-SvcLocked 'Fax'))
+    $env:DEX_PROTECTED_SVCS = ''
+    Check 'missing protection list locks every service' (Test-SvcLocked 'Fax')
+
+    # Legacy routine scan.
+    if ($env:DEX_SELF) {
+        $x = Get-LegacyItems 'DisableBloatServices'
+        Check 'legacy scan finds the services of a routine' (@($x.items | Where-Object { $_.t -eq 'svc' }).Count -ge 5)
+        $x = Get-LegacyItems 'DisableThirdPartyTelemetry'
+        Check 'legacy scan finds registry values' (@($x.items | Where-Object { $_.t -eq 'reg' }).Count -ge 20)
+        $x = Get-LegacyItems 'DexCpuOptimizeCore'
+        Check 'legacy scan finds power plan values' (@($x.items | Where-Object { $_.t -eq 'pcfg' }).Count -ge 6)
+        $x = Get-LegacyItems 'DeveloperFeatures'
+        Check 'legacy scan finds Windows features' (@($x.items | Where-Object { $_.t -eq 'feat' }).Count -ge 10)
+        $bad = $false; try { $null = Get-LegacyItems 'NoSuchRoutine' } catch { $bad = $true }
+        Check 'legacy scan refuses an unknown routine' $bad
+    }
+
+    # Real writes are refused in test mode.
+    $script:Mock = $null
+    $bad = $false; try { Write-RegItem 'HKCU\Software\DexTest' 'V' (New-State 'present' 'DWord' '1') } catch { $bad = $true }
+    Check 'real registry writes are refused in test mode' $bad
+
+    # Registry provider on a private hive file.
+    Reset-Test; $script:Mock = $null
+    Add-Type -Namespace DexTest -Name Hive -MemberDefinition '[DllImport("advapi32.dll", CharSet = CharSet.Unicode)] public static extern int RegLoadAppKey(string f, out System.IntPtr k, int sam, int opt, int res);'
+    $h = [IntPtr]::Zero
+    $rc = [DexTest.Hive]::RegLoadAppKey(($TestRoot + '.hiv'), [ref]$h, 0xF003F, 0, 0)
+    Check 'private hive loads' ($rc -eq 0)
+    if ($rc -eq 0) {
+        $script:HiveKey = [Microsoft.Win32.RegistryKey]::FromHandle((New-Object Microsoft.Win32.SafeHandles.SafeRegistryHandle($h, $true)))
+        $seed = $script:HiveKey.CreateSubKey('HKCU\Software\Dex')
+        $seed.SetValue('dw', -1, 'DWord'); $seed.SetValue('qw', [long]5, 'QWord'); $seed.SetValue('bin', [byte[]](0, 255, 16), 'Binary')
+        $seed.SetValue('multi', [string[]]('a', 'b c'), 'MultiString'); $seed.SetValue('exp', '%TEMP%\x', 'ExpandString'); $seed.SetValue('txt', 'old', 'String'); $seed.SetValue('empty', [byte[]]@(), 'Binary'); $seed.Close()
+        $p = 'HKCU\Software\Dex'
+        $items = @((Reg $p 'dw' 'String' 'changed'), (Reg $p 'qw' 'DWord' '1'), (RegDel $p 'bin'), (Reg $p 'multi' 'String' 'z'), (Reg $p 'exp' 'String' 'y'), (Reg $p 'txt' 'DWord' '4294967295'), (Reg 'HKCU\Software\New\Deep\Key' 'v' 'Binary' '0A0B'), (RegDel $p 'empty'))
+        Quiet { $script:r1 = Invoke-Items $items 'TEST' 'types' }
+        Check 'all registry types written and verified' ($script:r1.code -eq 0 -and $script:r1.ok -eq 8)
+        Quiet { $script:r2 = Restore-Snapshot $script:r1.dir }
+        $k = $script:HiveKey.OpenSubKey($p)
+        Check 'restore returns code 30' ($script:r2.code -eq 30)
+        Check 'DWORD restored with its type' ($k.GetValue('dw') -eq -1 -and [string]$k.GetValueKind('dw') -eq 'DWord')
+        Check 'QWORD restored with its type' ($k.GetValue('qw') -eq 5 -and [string]$k.GetValueKind('qw') -eq 'QWord')
+        Check 'binary restored' ([BitConverter]::ToString([byte[]]$k.GetValue('bin')) -eq '00-FF-10')
+        Check 'empty binary restored' (([byte[]]$k.GetValue('empty')).Length -eq 0 -and [string]$k.GetValueKind('empty') -eq 'Binary')
+        Check 'multi-string restored' ((@($k.GetValue('multi')) -join '|') -eq 'a|b c' -and [string]$k.GetValueKind('multi') -eq 'MultiString')
+        Check 'expandable string restored unexpanded' ($k.GetValue('exp', $null, 'DoNotExpandEnvironmentNames') -eq '%TEMP%\x' -and [string]$k.GetValueKind('exp') -eq 'ExpandString')
+        Check 'keys created by Dex are removed again' ($null -eq $script:HiveKey.OpenSubKey('HKCU\Software\New'))
+        $k.Close(); $script:HiveKey.Close(); $script:HiveKey = $null
+    }
+
+    # Hosts file: only the Dex block changes, every other byte stays.
+    Reset-Test; $script:Mock = $null
+    $env:DEX_TEST_HOSTS = Join-Path $TestRoot 'hosts'
+    $orig = [byte[]](35, 32, 233, 10, 49, 50, 55, 46, 48, 46, 48, 46, 49, 32, 120)
+    [IO.File]::WriteAllBytes($env:DEX_TEST_HOSTS, $orig)
+    $hi = [pscustomobject]@{ t = 'hosts'; p = ''; n = ''; want = (New-State 'present' 'List' @('0.0.0.0 ads.example')); label = 'Hosts' }
+    Quiet { $script:r1 = Invoke-Items @($hi) 'DNS' 'hosts' }
+    $now = [IO.File]::ReadAllBytes($env:DEX_TEST_HOSTS)
+    Check 'hosts entry added after the original bytes' ($script:r1.code -eq 0 -and [Convert]::ToBase64String($now, 0, $orig.Length) -eq [Convert]::ToBase64String($orig))
+    [IO.File]::WriteAllText($env:DEX_TEST_HOSTS, $HostsBegin + "`r`nbroken", $Latin)
+    Check 'hosts block without an end marker is refused' ((Read-Item $hi).s -eq 'failed')
+    $env:DEX_TEST_HOSTS = ''
+
+    if (Get-Command Test-Modules -ErrorAction SilentlyContinue) { Test-Modules }
+} catch {
+    $T.fail++
+    [Console]::WriteLine('  FAIL: test run stopped: ' + $_.Exception.Message + ' ' + $_.ScriptStackTrace)
+} finally {
+    if ($script:HiveKey) { $script:HiveKey.Close() }
+    foreach ($n in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($n, $oldEnv[$n]) }
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    foreach ($x in @(Get-ChildItem -Path ($TestRoot + '.hiv*') -Force -ErrorAction SilentlyContinue)) { try { [IO.File]::Delete($x.FullName) } catch { [Console]::WriteLine('  Note: test file left at ' + $x.FullName) } }
+    try { if ([IO.Directory]::Exists($TestRoot)) { [IO.Directory]::Delete($TestRoot, $true) } } catch { [Console]::WriteLine('  Note: test folder left at ' + $TestRoot) }
+}
+[Console]::WriteLine(('Engine tests: {0} passed, {1} failed' -f $T.pass, $T.fail))
+$script:RC = if ($T.fail) { 1 } else { 0 }
+#DEX-ENGINE-END
