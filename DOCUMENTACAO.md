@@ -21,6 +21,7 @@ Referencia rapida das telas do `Dex-Tweaks.bat`: o que cada uma faz e o nivel de
 15. [Dados gerados](#dados-gerados)
 16. [Fluxo recomendado](#fluxo-recomendado)
 17. [Testes internos](#testes-internos)
+18. [Creditos e licencas](#creditos-e-licencas)
 
 ## Requisitos e inicializacao
 
@@ -42,6 +43,23 @@ Recursos dependentes de edicao/hardware (HAGS, Hyper-V, Sandbox, BitLocker, Syst
 | Moderado | Pode mudar comportamento, consumo ou compatibilidade |
 | Alto | Pode remover recursos/apps/servicos usados por outros componentes |
 | Critico | Pode reduzir seguranca ou afetar a inicializacao do Windows |
+| Experimental (`EXP`) | Aparece junto do nivel, nunca no lugar dele: o efeito depende de hardware, driver ou build, ou ha pouca evidencia |
+
+Toda alteracao feita pelas centrais novas mostra antes de gravar: estado atual, valor pretendido, beneficio, efeitos colaterais, compatibilidade detectada, necessidade de reinicio e limites para desfazer. Itens `HIGH`, `CRIT` ou `EXP` pedem uma confirmacao a mais. Nenhum deles faz parte dos perfis.
+
+### Resultados
+
+| Resultado | Significado |
+|---|---|
+| Applied and verified | O valor foi gravado e lido de volta |
+| Applied, waiting for restart | Gravado; so vale depois de reiniciar |
+| Already configured | Nada a fazer |
+| Not compatible | O hardware, driver ou build nao oferece, ou o item e protegido |
+| Skipped | Cancelado pelo usuario |
+| Failed, nothing was changed | Nenhum valor mudou |
+| Partially applied | Parte falhou; a lista mostra qual |
+| Blocked, backup failed | O estado anterior nao pode ser salvo, entao nada foi gravado |
+| Restored / Partially restored / Restore failed | Resultado de desfazer |
 
 Funcoes de Perfis e Central de Alteracoes seguem sempre: fila -> previa -> checagem de compatibilidade -> snapshot -> aplicacao -> verificacao -> registro. BCD e desativar o Defender exigem Modo Especialista (confirmacao dupla + snapshot + backup do BCD + Ponto de Restauracao).
 
@@ -106,15 +124,28 @@ Rotinas tradicionais do projeto - em geral mais agressivas que os Perfis gerenci
 | Windows Cleaner | Limpa temporarios, caches de navegador/app, MRU, cache de driver/shader | Moderado |
 | BCDEdit Tweaks | Timer, interrupcoes, boot, virtualizacao, integridade de codigo | Critico |
 | GPU Optimizations | Ajustes por fabricante (Intel, NVIDIA, AMD) | Moderado/Alto |
-| Network Tweaks | DNS, TCP/IP, firewall; especifico para Wi-Fi/Ethernet | Moderado |
+| GPU Optimizations > Display and MPO Lab | HAGS, Game Mode, otimizacao de jogos em janela, MPO, tela cheia exclusiva e ULPS (AMD), um por vez | Baixo/Moderado, varios `EXP` |
+| GPU Optimizations > Shader Cache Manager | Tamanho do cache NVIDIA, AMD, Intel, DirectX e Steam; limpeza individual | Baixo (causa recompilacao) |
+| Network Tweaks | TCP/IP e firewall; especifico para Wi-Fi/Ethernet | Moderado |
+| Network Tweaks > Adapter Tuning | Propriedades que o driver do adaptador escolhido publica, com conjuntos de menor latencia, maior vazao e padrao do driver | Moderado, Alto em velocidade/duplex e jumbo |
 | CPU Optimizations | Energia e agendamento por fabricante (Intel, AMD Ryzen) | Moderado |
 | Memory Optimizer | Paginacao, cache e prioridades de memoria | Moderado |
 | Mouse/Keyboard Tweaks | Remove aceleracao, ajusta repeticao e resposta de entrada | Baixo/Moderado |
 | Internet Refresher | Limpa DNS/ARP, renova IP, reinicia pilha de rede | Moderado (interrompe a conexao) |
 | Service Tweaks | Desativa servicos opcionais por categoria (telemetria, OEM, Store, Bluetooth...) | Alto |
+| Service Tweaks > Live Service Auditor | Servicos e programas em execucao: descricao, fabricante, categoria, inicio, consumo e dependencias; altera um por vez | Conforme a categoria |
+| Service Tweaks > Optional Devices | Desativa dispositivos opcionais de uma lista revisada, um por vez | Baixo/Moderado, `EXP` |
 | Debloater | Remove apps e componentes por categoria (Store, Xbox, Edge, OneDrive, Copilot...) | Alto |
 | Custom Power Plan | Plano de energia coerente por tipo de equipamento | Moderado |
 | Browser Config | Reduz rastreamento preservando updates de seguranca, Safe Browsing e SSL | Moderado |
+
+### Notas das centrais
+
+- **Live Service Auditor**: servicos protegidos e servicos do Windows nao revisados aparecem so para consulta. Um servico em execucao nao e, por si, desperdicio. O consumo so e mostrado quando o processo nao e compartilhado. Encerrar um programa e temporario e nao tem desfazer.
+- **Adapter Tuning**: nomes e valores vem do driver instalado; o que ele nao oferece nao aparece. Os conjuntos usam apenas palavras-chave padronizadas do NDIS. A conexao cai por alguns segundos. Menor latencia custa CPU e vazao; o conjunto nao e oferecido para Wi-Fi.
+- **MPO**: `OverlayTestMode` nao e documentado pela Microsoft. Serve para cintilacao e flashes pretos, nao para FPS, e o Windows 11 24H2 ou mais novo pode ignora-lo.
+- **NVIDIA Maximum Performance DWORDs**: valores nao documentados, `CRIT` e `EXP`, recusados em notebooks. O driver atual pode ignorar muitos deles.
+- **Internet Refresher**: a redefinicao de IP apaga um endereco fixo configurado manualmente.
 
 ## Hardware
 
@@ -126,8 +157,9 @@ Rotinas tradicionais do projeto - em geral mais agressivas que os Perfis gerenci
 | Tweaked NVIDIA Driver | Instala pacote modificado (download controlado, assinatura Authenticode verificada) | Alto |
 | AMD Driver Optimization | Reduz telemetria e processos opcionais do AMD Software | Moderado/Alto |
 | Hardware Security Center | Windows Hello, BitLocker, Credential/Device Guard, Core Isolation, System Guard, HVCI, Smart Card, relatorio de conformidade | Depende de TPM/Secure Boot/virtualizacao |
-| Audio Optimization | Reduz latencia, evita economia de energia em audio | Moderado |
-| USB Optimization | Reduz suspensao seletiva e atrasos em perifericos | Moderado |
+| Audio Center | Dispositivos e drivers, temporizador de energia, efeitos por dispositivo, volume em chamadas, servicos de fabricante (Realtek, Nahimic, Waves) | Baixo/Moderado, `EXP` nos efeitos |
+| USB Optimization | Desliga a suspensao de entrada, audio e camera USB, so nos valores que o driver ja tem | Moderado |
+| Driver Center | Versao, fabricante, data, assinatura e problemas; relatorio JSON/CSV; atalhos para fontes oficiais. Nao baixa nem instala drivers | - |
 | Monitor / Display Optimization | Resposta visual, energia e parametros de exibicao | Moderado |
 
 ## Windows
@@ -152,21 +184,32 @@ Rotinas tradicionais do projeto - em geral mais agressivas que os Perfis gerenci
 | App Permissions | Restringe camera, microfone, contatos, notificacoes, segundo plano | Moderado |
 | Advertising & Style | Desativa ID de publicidade e sugestoes | Baixo |
 | Privacy Data Cleanup | Apaga caches, historicos e rastros locais | Moderado |
-| Advanced Security, DNS & Hosts Protection, Complete Privacy Audit | Ainda nao implementados; ficam ocultos do menu | - |
+| DNS and Hosts Protection | DNS por adaptador (Cloudflare, Google, Quad9, AdGuard, proprio ou automatico) e bloqueio de dominios digitados pelo usuario | Baixo/Moderado; Alto em PC de dominio |
+| Advanced Security, Complete Privacy Audit | Ainda nao implementados; ficam ocultos do menu | - |
+
+No arquivo hosts o Dex so cria e remove linhas dentro do proprio bloco (`DexTweaks`). Dominios do Windows, de login, certificados, seguranca e jogos sao recusados, e nenhuma lista pronta e importada.
 
 ## Ferramentas avancadas
 
 | Item | Intencao | Risco |
 |---|---|---|
 | Dex Toolbox | Instala/consulta/atualiza software via Chocolatey (~200 itens no catalogo, checksum obrigatorio) | - |
-| Game Boosters | Ajustes especificos para Valorant, Fortnite, CS2, Warzone, Minecraft | - |
+| Game Boosters | Detecta Valorant, CS2, Minecraft, Fortnite, Warzone e Roblox instalados, ou qualquer `.exe`: GPU, tela cheia, prioridade, preset grafico (Fortnite e Minecraft) e limpeza de valores antigos do Dex | Baixo/Moderado, `EXP` |
 | Scheduled Tasks | Desativa tarefas de segundo plano consideradas dispensaveis | Alto |
-| MSI Mode | Message Signaled Interrupts em hardware compativel | Alto |
+| Interrupt and Scheduling Lab | MSI, prioridade e nucleo de um dispositivo por vez, com a topologia da CPU (SMT e hibrida) | Alto, `EXP` |
+| DPC and Latency Center | Amostras de DPC e interrupcao, antes/depois e exportacao | - |
+| Startup Manager (Performance Toolkit) | Liga e desliga programas que abrem com o Windows, com historico | Baixo |
 | Program Debloat | Reduz inicializacao/telemetria/cache de Chrome, Firefox, Spotify, Steam, Discord | Moderado |
-| Affinity | Distribui interrupcoes de GPU/rede/USB entre nucleos logicos | Moderado/Alto |
 | DirectX Optimization | Renderizacao e latencia grafica | Moderado |
 | OBS Optimizer | Configuracao de encoder (NVENC/AMF/x264) e qualidade | - |
 | Stream Optimizer | Prioriza o jogo e reduz custo de ferramentas de streaming | Alto |
+
+### Notas
+
+- **Jogos**: o Dex nao altera pastas, arquivos protegidos, processos nem servicos de anticheat. Prioridade de CPU e recusada para jogos com anticheat. Nada promete FPS.
+- **Interrupt Lab**: controladores de armazenamento sao somente leitura, porque um valor errado pode impedir a inicializacao. Nao existe mais mascara universal. `R` restaura um snapshot feito por versoes antigas.
+- **DPC and Latency Center**: mostra parcela de tempo de CPU, nao microssegundos, e nao aponta o driver culpado. Para isso use LatencyMon ou Windows Performance Analyzer.
+- **Startup Manager**: usa o mesmo registro liga/desliga do Gerenciador de Tarefas; a entrada nunca e apagada. O item do Windows Security e protegido.
 
 ## Central de alteracoes
 
@@ -193,6 +236,18 @@ Fila personalizada aplica varias acoes em lote (snapshot antes). Codigos aceitos
 | Full Registry Backup | Hives `SOFTWARE`, `SYSTEM`, `DEFAULT`, `SECURITY`, `SAM`, `NTUSER` - recuperacao avancada via Ambiente de Recuperacao, nao para importar em sessao normal |
 | Windows System Restore | Abre `rstrui.exe` |
 
+### Como o desfazer funciona
+
+1. O Dex le o estado atual de cada item e grava em `snapshot.json`, incluindo tipo do valor e o fato de ele nao existir.
+2. O arquivo e relido e conferido por SHA-256. Se a leitura ou a gravacao falhar, a operacao e bloqueada.
+3. O valor e gravado, lido de volta e classificado.
+4. **Undo a change** lista cada alteracao, da mais nova para a mais antiga. A restauracao devolve o valor exato ou remove o que nao existia.
+5. Se outro programa mudou o valor depois, o item e mantido e informado; forcar exige confirmacao.
+
+Rotinas tradicionais passam pelo mesmo registro: o estado e capturado antes e comparado no fim. Nao ha desfazer para arquivos apagados (limpeza, Debloater, cache de shader), programas encerrados, redefinicao de Winsock/IP, reparos diretos do Windows Repair Center e regras de firewall.
+
+Recuperacao manual: snapshot pelo menu; se o Windows nao iniciar, Modo de Seguranca e depois `Backup / Restore`; em ultimo caso, Ponto de Restauracao ou os hives do Full Registry Backup.
+
 A pasta de dados remove heranca de permissoes e concede acesso apenas a Administradores e SYSTEM.
 
 ## Saude do sistema
@@ -203,14 +258,22 @@ A pasta de dados remove heranca de permissoes e concede acesso apenas a Administ
 | Full Windows repair | `DISM /RestoreHealth` + `sfc /scannow`, marca reinicializacao |
 | Storage health report | Discos e volumes: tipo, saude, espaco |
 | Critical event report | Ate 100 eventos criticos/erro do log System (7 dias) |
+| Windows Repair Center | Diagnostico e reparo separados de Windows Update, relogio, Explorer, notificacoes, Store, efeitos visuais e arquivos do sistema. Nada roda sozinho; so o que esta desativado ou bloqueado e alterado |
 | Security status audit | Defender, protecao em tempo real, comportamento, firewall, Secure Boot, TPM |
 
 ## Benchmark
 
-Comparacao administrativa (processos, servicos, memoria livre/total, carga de CPU, uptime, espaco livre) - nao e um medidor de FPS. Fluxo: capturar baseline -> aplicar mudanca -> capturar atual -> comparar deltas. Uma amostra isolada pode variar por atualizacoes e atividade em segundo plano.
+| Tipo | Onde | O que prova |
+|---|---|---|
+| Diagnostico administrativo | Settings of this PC | Como a maquina esta configurada |
+| Indicadores indiretos | Capture / Compare / Export | CPU, DPC, interrupcoes, trocas de contexto, memoria e disco |
+| Desempenho real do jogo | Ferramenta externa | FPS, frametime, 1% low e latencia |
+
+Cada captura usa 60 amostras com um segundo de intervalo. A comparacao usa a mediana e so marca a mudanca como `outside` quando ela passa da variacao de uma mesma captura; avisa se o plano de energia, a build ou a quantidade de programas mudou e recusa capturas com tamanhos diferentes. O Dex nunca mostra FPS ou latencia: use CapFrameX, PresentMon ou NVIDIA FrameView, com tres execucoes antes e tres depois.
 
 ## Pesquisa, historico e reinicializacao
 
+- Codigos novos da busca: `SVC`, `NET`, `GPU`, `SHADER`, `AUDIO`, `DRV`, `DPC`, `IRQ`, `GAME`, `START`, `DNS`, `REPAIR` e `UNDO`.
 - **Global Search**: termos como `GPU`, `restore`, `Defender`, `streaming` retornam a area correspondente do painel (nao busca comandos internos). Enter vazio volta ao menu; na tela de resultados digite o codigo do inicio da linha, ou `0`/`H`/`C`/`X`.
 - **History**: log da sessao atual, logs anteriores, exportacao, limpeza (preservando a sessao atual).
 - **Restart Center**: mostra reinicializacao pendente, reinicia agora, agenda em 60s, cancela agendamento, ou limpa so o lembrete interno (nao elimina uma reinicializacao exigida pelo Windows).
@@ -221,8 +284,8 @@ Comparacao administrativa (processos, servicos, memoria livre/total, carga de CP
 %ProgramData%\DexTweaks\
 |-- Backups\   (Managed_* e FullRegistry_*)
 |-- Logs\      (Session_YYYYMMDD_HHMMSS.log)
-|-- Reports\   (dashboard, health, storage, eventos, seguranca, benchmark)
-`-- State\     (aceite inicial, cor, ultimo perfil/snapshot, fila, catalogo de busca)
+|-- Reports\   (dashboard, health, storage, eventos, seguranca, drivers, latencia, benchmark)
+`-- State\     (aceite inicial, cor, ultimo perfil/snapshot, fila, catalogo de busca, history.jsonl)
 ```
 
 ## Fluxo recomendado
@@ -236,9 +299,12 @@ Comparacao administrativa (processos, servicos, memoria livre/total, carga de CP
 ```bat
 Dex-Tweaks.bat --self-test
 Dex-Tweaks.bat --smoke-test
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Screens.ps1
 ```
 
-`--self-test` valida labels duplicados, destinos de `goto`/`call` (com e sem dois-pontos), modulos obrigatorios, navegacao, codificacao do arquivo (ASCII puro), quebras de linha CRLF e disciplina de code page. `--smoke-test` roda o fluxo gerenciado completo (deteccao de SO, dashboard, perfil, snapshot) em dados temporarios, sem aplicar tweaks reais.
+`--self-test` valida labels duplicados, destinos de `goto`/`call` (com e sem dois-pontos), modulos obrigatorios, navegacao, codificacao do arquivo (ASCII puro), quebras de linha CRLF e disciplina de code page. Tambem roda os testes do motor PowerShell embutido, com estado simulado e um arquivo de Registro privado. `--smoke-test` roda o fluxo gerenciado completo (deteccao de SO, dashboard, perfil, snapshot, aplicar e desfazer) em dados temporarios, sem aplicar tweaks reais. `Test-Screens.ps1` abre as telas com uma maquina simulada, pressiona as teclas e confere as respostas, inclusive cancelamento e entrada invalida; leva alguns minutos.
+
+`--screen-test Label` abre uma unica tela e so funciona com `DEX_TEST_ROOT` e `DEX_MOCK_FILE` definidos; nesse modo o motor recusa gravacoes reais. Rotinas tradicionais nao usam o motor para gravar, por isso o teste nunca as executa.
 
 ## Observacoes finais
 
@@ -246,3 +312,9 @@ Dex-Tweaks.bat --smoke-test
 - Remover arquivos/apps nao e o mesmo que alterar uma configuracao - backups gerenciados restauram o que foi capturado, nao dados apagados.
 - Em maquinas corporativas, politicas de dominio podem sobrescrever o Dex ou serem sobrescritas por ele.
 - Perfis gerenciados sao a opcao recomendada para uso comum; BCDEdit, Defender Removal, MSI Mode e remocao de componentes sao operacoes especializadas.
+
+## Creditos e licencas
+
+O projeto [Batlez Tweaks](https://github.com/Batlez/Batlez-Tweaks) (licenca MIT, Copyright (c) 2025 Batlez, commit `ea2c439`) foi usado como referencia de ideias: auditor de servicos, central de latencia, controle de MPO, locais de cache de shader, ferramentas de reparo, inicializacao e deteccao do Roblox. As centrais listadas foram escritas do zero para o Dex; nenhum trecho de codigo, perfil `.nip` ou lista de hosts foi copiado para elas. Se algum trecho vier a ser reutilizado, o aviso de copyright e o texto da licenca MIT precisam acompanha-lo.
+
+Nomes de produtos pertencem aos seus donos. LatencyMon, CapFrameX, PresentMon e NVIDIA FrameView sao apenas indicados, nao distribuidos.
